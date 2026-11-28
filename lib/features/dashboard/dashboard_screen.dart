@@ -11,6 +11,7 @@ import '../../core/settings/app_settings.dart';
 import 'reading_desk_artwork.dart';
 import '../../stats/stats_engine.dart';
 import '../auth/domain/auth_models.dart';
+import '../admin/client_operations.dart';
 
 /// Responsive home dashboard using only data already tracked by PageClock.
 ///
@@ -116,6 +117,7 @@ class DashboardScreen extends StatelessWidget {
                         onToggleTheme: onToggleTheme,
                         onOpenProfile: onOpenProfile ?? () => onNavigate(4),
                       ),
+                      if (currentUser != null) const HomeNotification(),
                       const SizedBox(height: 24),
                       if (isDesktop)
                         Row(
