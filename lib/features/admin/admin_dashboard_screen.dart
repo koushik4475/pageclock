@@ -898,7 +898,9 @@ class _Info extends StatelessWidget {
     child: Row(children: [
       Expanded(child: Text(label, style: TextStyle(fontSize: 12,
         color: Theme.of(context).colorScheme.onSurfaceVariant))),
-      Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+      const SizedBox(width: 8),
+      Flexible(child: Text(value, textAlign: TextAlign.end,
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800))),
     ]));
 }
 
