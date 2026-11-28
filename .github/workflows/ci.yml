@@ -42,6 +42,14 @@ jobs:
             fi
           done
 
+      - name: Test account permissions and notification delivery in disposable PostgreSQL
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres createdb pageclock_operations_test
+          for file in tool/admin_operations/fixture.sql supabase/migrations/000{1,2,4}*.sql tool/admin_operations/test.sql; do
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d pageclock_operations_test < "$file"
+          done
+
       - name: Test Android release-tag policy
         run: bash scripts/test_android_release_tag.sh
 

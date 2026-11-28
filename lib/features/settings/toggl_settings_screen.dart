@@ -1,3 +1,4 @@
+import '../admin/client_operations.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
@@ -733,6 +734,9 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
             ),
             const SizedBox(height: 32),
 
+            if (isUserScope) ListTile(leading: const Icon(Icons.inbox_outlined),
+              title: const Text('Notifications'), subtitle: const Text('Messages from your administrators'),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox()))),
             if (adminAccess.valueOrNull == true) ...[
               const SizedBox(height: 32),
               _buildSectionHeader('ADMINISTRATION', isDark),

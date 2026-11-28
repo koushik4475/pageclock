@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'admin_service.dart';
+import 'client_operations.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -82,6 +83,9 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                   child: ListView(padding: EdgeInsets.fromLTRB(wide ? 30 : 18, 25, wide ? 30 : 18, 36),
                     children: [
                       _AdminHeading(section: section),
+                      if (section == 'Clients') Align(alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(onPressed: () => composeNotification(context),
+                          icon: const Icon(Icons.campaign_outlined), label: const Text('Notify all clients'))),
                       const SizedBox(height: 22),
                       if (section == 'Overview' || section == 'Analytics') ...[
                         _AdminMetrics(data: data),
@@ -612,7 +616,7 @@ class _AdminSettingsPanel extends StatelessWidget {
       _AdminSettingRow(label: 'Country precision', value: 'Country only · no raw IP retained'),
       _AdminSettingRow(label: 'Country source', value: 'Locally imported DB-IP Lite ranges'),
       _AdminSettingRow(label: 'Reading content', value: 'Private · not exposed in admin'),
-      _AdminSettingRow(label: 'Audit history', value: 'Not implemented in this release'),
+      _AdminSettingRow(label: 'Audit history', value: 'Account operations recorded on server'),
     ]));
 }
 
@@ -669,6 +673,7 @@ class AdminClientDetailScreen extends StatelessWidget {
           Text(client.email, style: TextStyle(color: cs.onSurfaceVariant)),
           Text('Joined ' + _date(client.createdAt), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
         ]),
+        ClientActions(id: client.id, name: client.name),
         const SizedBox(height: 22),
         LayoutBuilder(builder: (context, box) => GridView.count(
           shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
