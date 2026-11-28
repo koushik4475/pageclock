@@ -7,7 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../auth/application/auth_controller.dart';
 
-final _status = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, id) async {
+final clientAdminStatusProvider = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, id) async {
   ref.watch(authControllerProvider.select((state) => state.user?.id));
   final result = await Supabase.instance.client.rpc('manage_client',
       params: {'operation': 'status', 'target': id});
@@ -76,16 +76,16 @@ class _ClientActionsState extends ConsumerState<ClientActions> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not change access. Check permissions and retry.')));
     } finally {
       if (mounted) {
-        ref.invalidate(_status(widget.id));
+        ref.invalidate(clientAdminStatusProvider(widget.id));
         setState(() => busy = false);
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) => ref.watch(_status(widget.id)).when(
+  Widget build(BuildContext context) => ref.watch(clientAdminStatusProvider(widget.id)).when(
     loading: () => const LinearProgressIndicator(),
-    error: (_, __) => TextButton(onPressed: () => ref.invalidate(_status(widget.id)), child: const Text('Account controls unavailable · Retry')),
+    error: (_, __) => TextButton(onPressed: () => ref.invalidate(clientAdminStatusProvider(widget.id)), child: const Text('Account controls unavailable · Retry')),
     data: (state) {
       final role = state['role'];
       final blocked = state['blocked'] == true;
