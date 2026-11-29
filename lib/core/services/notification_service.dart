@@ -200,6 +200,28 @@ class NotificationService {
     );
   }
 
+  /// A local alert for messages fetched while PageClock is running.
+  /// Background/terminated delivery requires a server push transport (FCM).
+  static Future<void> showClientMessage({required String body, required String id}) async {
+    if (!_android || !_initialized) return;
+    final android = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null || await android.areNotificationsEnabled() == false) return;
+    await _plugin.show(
+      id.hashCode & 0x7fffffff,
+      'New message from PageClock',
+      body,
+      const NotificationDetails(android: AndroidNotificationDetails(
+        'pageclock_client_messages',
+        'Client messages',
+        channelDescription: 'Messages sent by PageClock administrators.',
+        importance: Importance.high,
+        priority: Priority.high,
+        category: AndroidNotificationCategory.message,
+      )),
+    );
+  }
+
   static Future<void> scheduleDailyReminder(AppSettings settings) async {
     if (!_android || !_initialized) return;
     if (!settings.notificationsEnabled || !settings.smartDailyReminder) {

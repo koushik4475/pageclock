@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/services/notification_service.dart';
 import 'package:uuid/uuid.dart';
 
 import '../auth/application/auth_controller.dart';
@@ -143,11 +146,65 @@ class ClientInbox extends ConsumerWidget {
   );
 }
 
-class HomeNotification extends ConsumerWidget {
+class HomeNotification extends ConsumerStatefulWidget {
   const HomeNotification({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeNotification> createState() => _HomeNotificationState();
+}
+
+class _HomeNotificationState extends ConsumerState<HomeNotification> {
+  bool _checking = false;
+  String? _account;
+
+  Future<void> _alertOnNewMessage(List<Map<String, dynamic>> messages) async {
+    final account = Supabase.instance.client.auth.currentUser?.id;
+    if (!mounted || account == null || messages.isEmpty || _checking) return;
+    _checking = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'client_message_last_seen_$account';
+      final latest = messages.first;
+      final id = latest['id'] as String;
+      if (_account != account) _account = account;
+      if (prefs.getString(key) == id) return;
+      // Persist before displaying so rebuilds and restarts never replay alerts.
+      await prefs.setString(key, id);
+      if (!mounted || Supabase.instance.client.auth.currentUser?.id != account) return;
+      final body = latest['body'] as String;
+      await NotificationService.showClientMessage(body: body, id: id);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('New message from PageClock'),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Dismiss')),
+            FilledButton(onPressed: () {
+              Navigator.pop(dialog);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox()));
+            }, child: const Text('Read messages')),
+          ],
+        ),
+      );
+    } catch (error) {
+      debugPrint('[ClientMessages] Could not display alert: $error');
+    } finally {
+      _checking = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(clientInboxProvider, (previous, next) {
+      final messages = next.asData?.value;
+      if (messages != null && messages.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _alertOnNewMessage(messages);
+        });
+      }
+    });
     final inbox = ref.watch(clientInboxProvider);
     final messages = inbox.asData?.value;
     return Card(
