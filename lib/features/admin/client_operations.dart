@@ -35,7 +35,10 @@ Future<void> composeNotification(BuildContext context, {String? target, String? 
             await Supabase.instance.client.rpc('manage_client', params: {
               'operation': 'notify', 'target': target, 'message': body, 'request_id': requestId,
             });
-            if (dialog.mounted) {\n              Navigator.pop(dialog);\n              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));\n            }
+            if (dialog.mounted) {
+              Navigator.pop(dialog);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));
+            }
           } catch (_) {
             if (dialog.mounted) setState(() { busy = false; error = 'Delivery could not be confirmed. Retry or check access.'; });
           }
