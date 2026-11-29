@@ -35,7 +35,10 @@ Future<void> composeNotification(BuildContext context, {String? target, String? 
             await Supabase.instance.client.rpc('manage_client', params: {
               'operation': 'notify', 'target': target, 'message': body, 'request_id': requestId,
             });
-            if (dialog.mounted) Navigator.pop(dialog);
+            if (dialog.mounted) {
+              Navigator.pop(dialog);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));
+            }
           } catch (_) {
             if (dialog.mounted) setState(() { busy = false; error = 'Delivery could not be confirmed. Retry or check access.'; });
           }
@@ -109,7 +112,7 @@ class _ClientActionsState extends ConsumerState<ClientActions> {
   );
 }
 
-final _inbox = FutureProvider.autoDispose((ref) async {
+final clientInboxProvider = FutureProvider.autoDispose((ref) async {
   final uid = ref.watch(authControllerProvider.select((state) => state.user?.id));
   if (uid == null) return <Map<String, dynamic>>[];
   final timer = Timer(const Duration(seconds: 30), ref.invalidateSelf);
@@ -123,12 +126,12 @@ class ClientInbox extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => Scaffold(
     appBar: AppBar(title: const Text('Notifications'), actions: [
-      IconButton(tooltip: 'Refresh', onPressed: () => ref.invalidate(_inbox), icon: const Icon(Icons.refresh)),
+      IconButton(tooltip: 'Refresh', onPressed: () => ref.invalidate(clientInboxProvider), icon: const Icon(Icons.refresh)),
     ]),
-    body: ref.watch(_inbox).when(
+    body: ref.watch(clientInboxProvider).when(
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (_, __) => Center(child: TextButton(onPressed: () => ref.invalidate(_inbox), child: const Text('Could not load notifications · Retry'))),
-      data: (messages) => messages.isEmpty ? const Center(child: Text('No notifications yet.')) :
+      error: (_, __) => Center(child: TextButton(onPressed: () => ref.invalidate(clientInboxProvider), child: const Text('Could not load notifications · Retry'))),
+      data: (messages) => messages.isEmpty ? const Center(child: Text('No notifications yet. New messages from PageClock administrators will appear here.')) :
         ListView.separated(itemCount: messages.length, separatorBuilder: (_, __) => const Divider(),
           itemBuilder: (_, i) {
             final date = DateTime.parse(messages[i]['created_at'] as String).toLocal();
@@ -141,16 +144,32 @@ class ClientInbox extends ConsumerWidget {
 
 class HomeNotification extends ConsumerWidget {
   const HomeNotification({super.key});
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final messages = ref.watch(_inbox).asData?.value;
-    if (messages == null || messages.isEmpty) return const SizedBox.shrink();
-    return Card(child: ListTile(
-      leading: const Icon(Icons.notifications_outlined),
-      title: const Text('Latest notification'),
-      subtitle: Text(messages.first['body'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox())),
-    ));
+    final inbox = ref.watch(clientInboxProvider);
+    final messages = inbox.asData?.value;
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.notifications_outlined),
+        title: const Text('Notifications'),
+        subtitle: Text(
+          inbox.hasError
+              ? 'Unable to load messages. Tap to retry.'
+              : inbox.isLoading
+                  ? 'Checking for messages…'
+                  : messages == null || messages.isEmpty
+                      ? 'No messages yet'
+                      : messages.first['body'] as String,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const ClientInbox()),
+        ),
+      ),
+    );
   }
 }
