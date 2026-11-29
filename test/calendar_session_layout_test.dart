@@ -28,63 +28,6 @@ ReadingSession _session({
     createdAt: startUtc,
     updatedAt: endUtc,
   );
-  testWidgets('paused calendar intervals keep active totals and compact labels',
-      (tester) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    final preferences = await SharedPreferences.getInstance();
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final startLocal = DateTime(today.year, today.month, today.day, 10);
-    final pauseStartLocal = startLocal.add(const Duration(minutes: 15));
-    final pauseEndLocal = startLocal.add(const Duration(minutes: 45));
-    final endLocal = startLocal.add(const Duration(hours: 1));
-    final start = startLocal.toUtc().millisecondsSinceEpoch;
-    final pauseStart = pauseStartLocal.toUtc().millisecondsSinceEpoch;
-    final pauseEnd = pauseEndLocal.toUtc().millisecondsSinceEpoch;
-    final end = endLocal.toUtc().millisecondsSinceEpoch;
-    final session = ReadingSession(
-      id: 'calendar-pause-short-blocks',
-      startedAtUtc: start,
-      endedAtUtc: end,
-      pausedTotalMs: 30 * 60000,
-      durationMs: 30 * 60000,
-      tzOffsetMin: startLocal.timeZoneOffset.inMinutes,
-      subjectId: 'Study',
-      note: 'A note hidden from compact blocks',
-      pauseIntervals: [
-        PauseInterval(startedAtUtc: pauseStart, endedAtUtc: pauseEnd),
-      ],
-      createdAt: start,
-      updatedAt: end,
-    );
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(preferences),
-        ],
-        child: MaterialApp(home: CalendarScreen(sessions: [session])),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('30:00'), findsOneWidget);
-    expect(find.text('Study'), findsWidgets);
-    expect(find.text('A note hidden from compact blocks'), findsNothing);
-    final layoutException = tester.takeException();
-    expect(
-      layoutException,
-      isNull,
-      reason: layoutException is FlutterError
-          ? layoutException.toStringDeep()
-          : '$layoutException',
-    );
-  });
-
 }
 
 void main() {
@@ -172,6 +115,63 @@ void main() {
     expect(find.text('Compact note hidden'), findsNothing);
     expect(find.text('Tiny'), findsNothing);
     expect(adjacentWidth, greaterThan(firstWidth * 1.8));
+    final layoutException = tester.takeException();
+    expect(
+      layoutException,
+      isNull,
+      reason: layoutException is FlutterError
+          ? layoutException.toStringDeep()
+          : '$layoutException',
+    );
+  });
+
+  testWidgets('paused calendar intervals keep active totals and compact labels',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final preferences = await SharedPreferences.getInstance();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final startLocal = DateTime(today.year, today.month, today.day, 10);
+    final pauseStartLocal = startLocal.add(const Duration(minutes: 15));
+    final pauseEndLocal = startLocal.add(const Duration(minutes: 45));
+    final endLocal = startLocal.add(const Duration(hours: 1));
+    final start = startLocal.toUtc().millisecondsSinceEpoch;
+    final pauseStart = pauseStartLocal.toUtc().millisecondsSinceEpoch;
+    final pauseEnd = pauseEndLocal.toUtc().millisecondsSinceEpoch;
+    final end = endLocal.toUtc().millisecondsSinceEpoch;
+    final session = ReadingSession(
+      id: 'calendar-pause-short-blocks',
+      startedAtUtc: start,
+      endedAtUtc: end,
+      pausedTotalMs: 30 * 60000,
+      durationMs: 30 * 60000,
+      tzOffsetMin: startLocal.timeZoneOffset.inMinutes,
+      subjectId: 'Study',
+      note: 'A note hidden from compact blocks',
+      pauseIntervals: [
+        PauseInterval(startedAtUtc: pauseStart, endedAtUtc: pauseEnd),
+      ],
+      createdAt: start,
+      updatedAt: end,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(preferences),
+        ],
+        child: MaterialApp(home: CalendarScreen(sessions: [session])),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('30:00'), findsOneWidget);
+    expect(find.text('Study'), findsWidgets);
+    expect(find.text('A note hidden from compact blocks'), findsNothing);
     final layoutException = tester.takeException();
     expect(
       layoutException,
