@@ -100,6 +100,13 @@ void main() {
 
     expect(firstWidth, closeTo(secondWidth, 0.1));
     expect(adjacentWidth, greaterThan(firstWidth * 1.8));
-    expect(tester.takeException(), isNull);
+    final layoutException = tester.takeException();
+    expect(
+      layoutException,
+      isNull,
+      reason: layoutException is FlutterError
+          ? layoutException.toStringDeep()
+          : '$layoutException',
+    );
   });
 }
