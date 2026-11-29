@@ -36,8 +36,9 @@ Future<void> composeNotification(BuildContext context, {String? target, String? 
               'operation': 'notify', 'target': target, 'message': body, 'request_id': requestId,
             });
             if (dialog.mounted) {
+              final messenger = ScaffoldMessenger.maybeOf(dialog);
               Navigator.pop(dialog);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));
+              messenger?.showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));
             }
           } catch (_) {
             if (dialog.mounted) setState(() { busy = false; error = 'Delivery could not be confirmed. Retry or check access.'; });
