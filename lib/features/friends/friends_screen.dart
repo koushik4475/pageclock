@@ -18,6 +18,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   List<Map<String, dynamic>> links = [];
   Map<String, Map<String, dynamic>> profiles = {};
   bool busy = true;
+  bool showOnline = true;
   String? error;
   Timer? heartbeat;
 
@@ -30,7 +31,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
   Future<void> _pulse() async {
     if (client.auth.currentUser == null) return;
-    try { await client.rpc('friend_heartbeat'); } catch (_) { /* offline */ }
+    try { await client.rpc('friend_heartbeat',params:{'visible':showOnline}); } catch (_) { /* offline */ }
   }
 
   Future<void> _load() async {
@@ -40,6 +41,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     }
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
+      showOnline = me['show_online'] == true;
       await _pulse();
       final rows = await client.from('friend_links').select('user_a,user_b,requester,status,updated_at').order('updated_at', ascending: false);
       final relations = (rows as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -116,6 +118,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
               IconButton(tooltip:'Copy Friend ID',onPressed:()=>Clipboard.setData(ClipboardData(text:self!['friend_code'] as String)),icon:const Icon(Icons.copy)),
             ]),
             const Text('Share this ID with someone you trust. Requests need your approval.'),
+            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Show when I am online'),
+              subtitle: const Text('Only accepted friends can see your activity.'),
+              value: showOnline,onChanged: (value) {
+                setState(() => showOnline = value);
+                _pulse();
+              }),
           ]))),
           const SizedBox(height:18),
           Text('Find a friend',style:Theme.of(context).textTheme.titleLarge),
