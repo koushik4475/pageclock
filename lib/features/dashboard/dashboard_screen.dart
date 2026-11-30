@@ -12,6 +12,7 @@ import 'reading_desk_artwork.dart';
 import '../../stats/stats_engine.dart';
 import '../auth/domain/auth_models.dart';
 import '../admin/client_operations.dart';
+import '../friends/friends_screen.dart';
 
 /// Responsive home dashboard using only data already tracked by PageClock.
 ///
@@ -118,6 +119,13 @@ class DashboardScreen extends StatelessWidget {
                         onOpenProfile: onOpenProfile ?? () => onNavigate(4),
                       ),
                       if (currentUser != null) const HomeNotification(),
+                      if (currentUser != null) Card(child: ListTile(
+                        leading: const Icon(Icons.people_outline),
+                        title: const Text('Friends & chat'),
+                        subtitle: const Text('Find friends by ID, connect and chat privately'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FriendsScreen())),
+                      )),
                       const SizedBox(height: 24),
                       if (isDesktop)
                         Row(
