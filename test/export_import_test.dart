@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pageclock/core/models/reading_session.dart';
+import 'package:pageclock/core/models/subject.dart';
 import 'package:pageclock/core/services/export_service.dart';
 
 void main() {
@@ -153,6 +154,120 @@ void main() {
       final imported = SessionExportService.importFromJson('[${jsonEncode(legacy)}]');
       expect(imported.single.pauseIntervals, isEmpty);
       expect(imported.single.activeDurationMs(), 45 * 60000);
+    });
+
+    test('JSON v2 backup preserves active and archived subjects', () {
+      final subjects = [
+        const Subject(id: 'reading', name: 'Reading', color: '#2563EB'),
+        const Subject(
+          id: 'archived-research',
+          name: 'Old Research',
+          color: '#F97316',
+          archived: true,
+        ),
+      ];
+
+      final backup = SessionExportService.exportJsonBackupV2(
+        sessions: sampleSessions,
+        settings: const {'durationFormat': 'hours'},
+        subjects: subjects.map((subject) => subject.toMap()).toList(),
+      );
+      final decoded = jsonDecode(backup) as Map<String, dynamic>;
+      expect(decoded['subjects'], hasLength(2));
+
+      final parsed = SessionExportService.parseBackup(backup);
+      expect(parsed.isValid, isTrue);
+      expect(parsed.subjects, hasLength(2));
+      expect(parsed.subjects.map((item) => item['id']),
+          ['reading', 'archived-research']);
+      expect(parsed.subjects.last['archived'], isTrue);
+    });
+
+    test('backup parser rejects unsupported future schemas without partial data', () {
+      final parsed = SessionExportService.parseBackup(
+        jsonEncode({'schema': 3, 'sessions': sampleSessions.map((s) => s.toMap()).toList()}),
+      );
+
+      expect(parsed.isValid, isFalse);
+      expect(parsed.sessions, isEmpty);
+      expect(parsed.errorMessage, contains('Unsupported backup schema version: 3'));
+    });
+
+    test('backup parser rejects malformed and ambiguous subject collections', () {
+      final malformed = SessionExportService.parseBackup(jsonEncode({
+        'schema': 2,
+        'sessions': <Map<String, dynamic>>[],
+        'subjects': [
+          {'id': 'missing-color', 'name': 'Reading'},
+        ],
+      }));
+      expect(malformed.isValid, isFalse);
+      expect(malformed.errorMessage, contains('invalid required fields'));
+
+      final duplicateNames = SessionExportService.parseBackup(jsonEncode({
+        'schema': 2,
+        'sessions': <Map<String, dynamic>>[],
+        'subjects': [
+          {'id': 'one', 'name': 'Reading', 'color': '#2563EB'},
+          {'id': 'two', 'name': ' reading ', 'color': '#F97316'},
+        ],
+      }));
+      expect(duplicateNames.isValid, isFalse);
+      expect(duplicateNames.errorMessage, contains('duplicate active subject name'));
+    });
+
+    test('subject backup plan remaps name conflicts to the existing local ID', () {
+      const local = Subject(
+        id: 'local-reading',
+        name: 'Reading',
+        color: '#16A34A',
+      );
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: [
+          {
+            'id': 'backup-reading',
+            'name': ' reading ',
+            'color': '#2563EB',
+          },
+          {
+            'id': 'backup-research',
+            'name': 'Research',
+            'color': '#F97316',
+            'archived': true,
+          },
+        ],
+        existingSubjects: [local],
+      );
+
+      expect(plan.subjectIdMap, {
+        'backup-reading': 'local-reading',
+        'backup-research': 'backup-research',
+      });
+      expect(plan.subjectsToImport, hasLength(1));
+      expect(plan.subjectsToImport.single.id, 'backup-research');
+      expect(plan.subjectsToImport.single.archived, isTrue);
+    });
+
+    test('subject backup plan rejects an ID collision with a different local subject', () {
+      const local = Subject(
+        id: 'shared-id',
+        name: 'Local Reading',
+        color: '#16A34A',
+      );
+
+      expect(
+        () => SessionExportService.planSubjectImport(
+          backupSubjects: [
+            {
+              'id': 'shared-id',
+              'name': 'Different Subject',
+              'color': '#2563EB',
+            },
+          ],
+          existingSubjects: [local],
+        ),
+        throwsA(isA<FormatException>()),
+      );
     });
   });
 }
