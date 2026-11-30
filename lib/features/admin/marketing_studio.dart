@@ -33,8 +33,8 @@ class _MarketingStudioState extends State<MarketingStudio> {
   @override void dispose() { search.dispose(); subject.dispose(); editor.dispose(); super.dispose(); }
 
   String get plainText => editor.text
-    .replaceAll(RegExp(r'<(script|style)[^>]*>[\\s\\S]*?</\\1>',caseSensitive:false),'')
-    .replaceAll(RegExp(r'<br\\s*/?>',caseSensitive:false),'\n')
+    .replaceAll(RegExp(r'<(script|style)[^>]*>[\s\S]*?</\1>',caseSensitive:false),'')
+    .replaceAll(RegExp(r'<br\s*/?>',caseSensitive:false),'\n')
     .replaceAll(RegExp(r'</(p|div|h[1-6]|li)>',caseSensitive:false),'\n')
     .replaceAll(RegExp(r'<[^>]+>'),'')
     .replaceAll('&nbsp;',' ').replaceAll('&amp;','&')
