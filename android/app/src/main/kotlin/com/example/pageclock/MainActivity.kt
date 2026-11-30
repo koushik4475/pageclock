@@ -28,9 +28,14 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
 
-                val apk = File(path)
-                if (!apk.isFile || !apk.canRead()) {
-                    result.error("APK_NOT_READABLE", "The verified APK cannot be read.", null)
+                val apk = File(path).canonicalFile
+                val cacheRoot = cacheDir.canonicalFile.path + File.separator
+                if (!apk.isFile || !apk.canRead() || !apk.path.startsWith(cacheRoot)) {
+                    result.error(
+                        "APK_NOT_READABLE",
+                        "The verified APK must be a readable file inside PageClock's temporary cache.",
+                        null
+                    )
                     return@setMethodCallHandler
                 }
 
