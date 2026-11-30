@@ -41,8 +41,8 @@ class MainActivity : FlutterActivity() {
                     )
                     val installIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri("PageClock APK update", apkUri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     // Launch directly instead of preflighting resolveActivity().
                     // Android 11+ package-visibility filtering can make resolver
