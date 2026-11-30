@@ -11,9 +11,11 @@ import '../../core/cloud/cloud_config.dart';
 import '../../core/engine/stopwatch_engine.dart';
 import '../../core/navigation/main_tab_navigation.dart';
 import '../../core/models/reading_session.dart';
+import '../../core/models/subject.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/completion_sound_service.dart';
 import '../../core/repository/session_repository.dart';
+import '../../core/repository/subject_repository.dart';
 import '../../core/services/export_service.dart';
 import '../../core/services/pdf_service.dart';
 import '../../core/settings/app_settings.dart';
@@ -1465,17 +1467,21 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   Future<void> _handleJsonExport(BuildContext context) async {
     try {
       final sessions = await ref.read(sessionRepositoryProvider).getAllSessions();
+      final subjects = await ref
+          .read(subjectRepositoryProvider)
+          .getAllSubjects(includeArchived: true);
       final settingsJson = ref.read(settingsProvider).toJson();
       final jsonStr = SessionExportService.exportJsonBackupV2(
         sessions: sessions,
         settings: settingsJson,
+        subjects: subjects.map((subject) => subject.toMap()).toList(),
       );
 
       await Clipboard.setData(ClipboardData(text: jsonStr));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('JSON v2 Backup with ${sessions.length} sessions copied to clipboard.'),
+            content: Text('JSON v2 Backup with ${sessions.length} sessions and ${subjects.length} subjects copied to clipboard.'),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -1592,6 +1598,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
 
     List<ReadingSession> importedSessions = [];
     Map<String, dynamic>? importedSettings;
+    List<Map<String, dynamic>> importedSubjects = const [];
 
     if (rawData.trim().startsWith('{') || rawData.trim().startsWith('[')) {
       final parsed = SessionExportService.parseBackup(rawData);
@@ -1605,11 +1612,12 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       }
       importedSessions = parsed.sessions;
       importedSettings = parsed.settings;
+      importedSubjects = parsed.subjects;
     } else {
       importedSessions = SessionExportService.importFromCsv(rawData);
     }
 
-    if (importedSessions.isEmpty && importedSettings == null) {
+    if (importedSessions.isEmpty && importedSettings == null && importedSubjects.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('No valid records found in import.')),
@@ -1618,16 +1626,68 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       return;
     }
 
+    final subjectRepository = ref.read(subjectRepositoryProvider);
+    final existingSubjects = await subjectRepository.getAllSubjects(
+      includeArchived: true,
+    );
+    late final SubjectBackupPlan subjectPlan;
+    try {
+      subjectPlan = SessionExportService.planSubjectImport(
+        backupSubjects: importedSubjects,
+        existingSubjects: existingSubjects,
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Import failed: $error'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+
+    var subjectsAdded = 0;
+    if (subjectPlan.subjectsToImport.isNotEmpty) {
+      try {
+        final result = await subjectRepository.importSubjects(
+          subjectPlan.subjectsToImport,
+        );
+        subjectsAdded = result.added;
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Subject import failed: $error'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
+    }
+
     int newCount = 0;
     int dupCount = 0;
 
-    for (final s in importedSessions) {
-      if (existingIds.contains(s.id)) {
+    for (final session in importedSessions) {
+      final mappedSubjectId = session.subjectId == null
+          ? null
+          : subjectPlan.subjectIdMap[session.subjectId];
+      final sessionToSave = mappedSubjectId != null &&
+              mappedSubjectId != session.subjectId
+          ? session.copyWith(subjectId: mappedSubjectId)
+          : session;
+
+      // Add each ID immediately so duplicate records inside the same backup
+      // cannot overwrite one another during a single import pass.
+      if (!existingIds.add(sessionToSave.id)) {
         dupCount++;
-      } else {
-        await repo.saveSession(s);
-        newCount++;
+        continue;
       }
+      await repo.saveSession(sessionToSave);
+      newCount++;
     }
 
     if (importedSettings != null && mounted) {
@@ -1654,7 +1714,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Import complete: $newCount added, $dupCount duplicates skipped.'),
+          content: Text('Import complete: $newCount sessions and $subjectsAdded subjects added, $dupCount duplicate sessions skipped.'),
           behavior: SnackBarBehavior.floating,
         ),
       );
