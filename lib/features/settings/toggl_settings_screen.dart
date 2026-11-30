@@ -1672,9 +1672,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     int dupCount = 0;
 
     for (final session in importedSessions) {
-      final mappedSubjectId = session.subjectId == null
+      final originalSubjectId = session.subjectId;
+      final mappedSubjectId = originalSubjectId == null
           ? null
-          : subjectPlan.subjectIdMap[session.subjectId];
+          : subjectPlan.subjectIdMap[originalSubjectId];
       final sessionToSave = mappedSubjectId != null &&
               mappedSubjectId != session.subjectId
           ? session.copyWith(subjectId: mappedSubjectId)
