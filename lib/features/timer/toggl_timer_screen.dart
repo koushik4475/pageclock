@@ -228,10 +228,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                       ),
                       onPressed: () async {
                         final mins = int.tryParse(minsCtrl.text.trim());
-                        if (mins == null || mins <= 0) {
+                        if (mins == null || mins <= 0 || mins > 1440) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('Enter a duration greater than zero minutes.'),
+                              content: Text('Enter a duration between 1 minute and 24 hours.'),
                               behavior: SnackBarBehavior.floating,
                             ),
                           );
@@ -388,11 +388,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         onPressed: () async {
                           final minutes =
                               int.tryParse(durationText.trim());
-                          if (minutes == null || minutes <= 0 || minutes > 525600) {
+                          if (minutes == null || minutes <= 0 || minutes > 1440) {
                             ScaffoldMessenger.of(sheetContext).showSnackBar(
                               const SnackBar(
                                 content: Text(
-                                  'Enter a duration between 1 minute and 1 year.',
+                                  'Enter a duration between 1 minute and 24 hours.',
                                 ),
                               ),
                             );
@@ -840,6 +840,26 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     if (state.currentSession == null) return false;
     final minDurationMs = ref.read(settingsProvider).minSessionSeconds * 1000;
     final notifier = ref.read(stopwatchProvider.notifier);
+    // A timer left running overnight is not proof of continuous study.
+    // Require an explicit decision instead of silently adding implausible hours.
+    if (state.elapsedMs > const Duration(hours: 12).inMilliseconds) {
+      final decision = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+        title: const Text('Long focus session detected'),
+        content: Text('This timer ran for ${_formatElapsed(state.elapsedMs)}. Only save it if you were actively studying. Otherwise discard the session.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, null), child: const Text('Continue timer')),
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Discard')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Save session')),
+        ],
+      ));
+      if (decision == null) return false;
+      if (decision == false) {
+        await ref.read(stopwatchProvider.notifier).cancel();
+        await _clearPomodoroFocusTarget();
+        return true;
+      }
+    }
+
     if (state.elapsedMs < minDurationMs) {
       final decision = await showDialog<bool>(
         context: context,
