@@ -51,7 +51,7 @@ begin
  if found then return p; end if;
  for n in 1..20 loop
   code:='PC-';
-  for i in 1..8 loop code:=code||substr(alphabet,(get_byte(gen_random_bytes(1),0)%length(alphabet))+1,1); end loop;
+  for i in 1..8 loop code:=code||substr(alphabet,(get_byte(decode(replace(gen_random_uuid()::text,'-',''),'hex'),i-1)%length(alphabet))+1,1); end loop;
   begin
    insert into public.friend_profiles(user_id,friend_code,display_name)
    select me,code,left(coalesce(nullif(trim(u.raw_user_meta_data->>'full_name'),''),nullif(trim(u.raw_user_meta_data->>'name'),''),'PageClock reader'),80)
@@ -75,6 +75,9 @@ begin
  perform public.friend_self();
  select p.user_id into other from public.friend_profiles p where p.friend_code=upper(trim(code)) and p.user_id<>me;
  if other is null then raise exception 'Friend ID not found'; end if;
+ if (select count(*) from public.friend_links where requester=me and updated_at > now()-interval '1 day') >= 20 then
+  raise exception 'Friend request limit reached. Try tomorrow';
+ end if;
  insert into public.friend_links(user_a,user_b,requester,status) values(least(me,other),greatest(me,other),me,'pending')
  on conflict(user_a,user_b) do update set requester=me,status='pending',updated_at=now()
  where friend_links.status='declined' and friend_links.requester<>me;
