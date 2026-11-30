@@ -61,12 +61,12 @@ class _MarketingStudioState extends State<MarketingStudio> {
     try {
       // Each recipient is targeted explicitly. Never pass null to manage_client
       // because that broadcasts to all clients, bypassing the selection.
-      final request=const Uuid().v4();
+      final requestIds = {for (final id in targets) id: const Uuid().v4()};
       for (final id in targets) {
         try {
           await Supabase.instance.client.rpc('manage_client',params:{
             'operation':'notify','target':id,'message':'$title\n\n$body',
-            'request_id':'$request-$id',
+            'request_id':requestIds[id],
           });
           success++;
         } catch (_) { /* Preserve partial failure count; no false success. */ }
