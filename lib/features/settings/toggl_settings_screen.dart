@@ -1466,9 +1466,16 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   Future<void> _handleJsonExport(BuildContext context) async {
     try {
       final sessions = await ref.read(sessionRepositoryProvider).getAllSessions();
-      final subjects = await ref
-          .read(subjectRepositoryProvider)
-          .getAllSubjects(includeArchived: true);
+      final subjectRepository = ref.read(subjectRepositoryProvider);
+      final storageIssue = subjectRepository.storageIssue;
+      if (storageIssue != null) {
+        throw StateError(
+          'Subject backup was not created because local subject data could not be read safely: $storageIssue',
+        );
+      }
+      final subjects = await subjectRepository.getAllSubjects(
+        includeArchived: true,
+      );
       final settingsJson = ref.read(settingsProvider).toJson();
       final jsonStr = SessionExportService.exportJsonBackupV2(
         sessions: sessions,
