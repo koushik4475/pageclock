@@ -97,6 +97,18 @@ class _FriendsScreenState extends State<FriendsScreen> {
     } catch (_) { if (mounted) setState(() => error = 'Could not update the request.'); }
   }
 
+  Future<void> _removeFriend(String other) async {
+    final confirmed = await showDialog<bool>(context: context,builder:(dialog)=>AlertDialog(
+      title:const Text('Remove friend?'),
+      content:const Text('You will no longer be able to message each other.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Remove'))],
+    ));
+    if (confirmed != true) return;
+    try { await client.rpc('friend_remove',params:{'other':other}); await _load(); }
+    catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
+  }
+
   @override
   void dispose() { heartbeat?.cancel(); search.dispose(); super.dispose(); }
 
@@ -166,7 +178,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
               leading:Icon(Icons.circle,color:online?Colors.green:Colors.grey,size:16),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
-              trailing:const Icon(Icons.chat_bubble_outline),
+              trailing:IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
               onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>FriendChatScreen(friendId:other,name:p?['display_name'] as String? ?? 'Friend'))),
             );
           }),
