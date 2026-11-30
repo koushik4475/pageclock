@@ -31,12 +31,16 @@ class _CalendarSessionSegment {
   final double top;
   final double height;
   final int durationMs;
+  final int laneIndex;
+  final int laneCount;
 
   const _CalendarSessionSegment({
     required this.session,
     required this.top,
     required this.height,
     required this.durationMs,
+    this.laneIndex = 0,
+    this.laneCount = 1,
   });
 }
 
@@ -87,7 +91,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
       _selectedDay.day,
     );
     final dayEnd = dayStart.add(const Duration(days: 1));
-    final daySegments = <_CalendarSessionSegment>[];
+    var daySegments = <_CalendarSessionSegment>[];
     for (final session in widget.sessions) {
       if (session.deletedAt != null || session.endedAtUtc == null) continue;
       final offset = Duration(minutes: session.tzOffsetMin);
@@ -120,6 +124,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         );
       }
     }
+
+    // Give concurrent sessions separate horizontal lanes instead of painting
+    // every session over the same full-width rectangle.
+    daySegments = _layoutOverlappingSegments(daySegments);
 
     // Calculate the time overlap (not the whole session) on this selected day.
     final totalMs = daySegments.fold<int>(
@@ -203,10 +211,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             child: SingleChildScrollView(
               controller: _scrollController,
               padding: const EdgeInsets.symmetric(vertical: 12),
-              child: SizedBox(
-                height: 24 * 60.0, // 60 pixels per hour
-                child: Stack(
-                  children: [
+              child: LayoutBuilder(
+                builder: (context, constraints) => SizedBox(
+                  height: 24 * 60.0, // 60 pixels per hour
+                  child: Stack(
+                    children: [
                     // Hour grid lines & labels
                     ...List.generate(24, (hour) {
                       final topOffset = hour * 60.0;
@@ -251,46 +260,67 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     // Session Time Blocks (split at selected-day boundaries)
                     ...daySegments.map((segment) {
                       final session = segment.session;
+                      final compact = segment.height < 36;
+                      final tiny = segment.height < 12;
                       return Positioned(
                         top: segment.top,
-                        left: 72,
-                        right: 16,
+                        left: 72 +
+                            ((constraints.maxWidth - 88) *
+                                segment.laneIndex /
+                                segment.laneCount),
+                        width: (constraints.maxWidth - 88) / segment.laneCount,
                         height: segment.height,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: colorScheme.primary.withOpacity(0.16),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: colorScheme.primary.withOpacity(0.55),
-                              width: 1,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Container(
+                            key: ValueKey(
+                              'calendar-session-${session.id}-${segment.top.toStringAsFixed(3)}',
                             ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                session.subjectName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: colorScheme.primary,
-                                ),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: compact ? 4 : 8,
+                              vertical: compact ? 0 : 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.primary.withOpacity(0.16),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: colorScheme.primary.withOpacity(0.55),
+                                width: 1,
                               ),
-                              if (session.bookTitle != null && session.bookTitle!.isNotEmpty)
-                                Text(
-                                  session.bookTitle!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: isDark ? Colors.white70 : Colors.black87,
+                            ),
+                            child: tiny
+                                ? null
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        session.subjectName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: compact ? 9 : 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: colorScheme.primary,
+                                        ),
+                                      ),
+                                      if (!compact &&
+                                          session.bookTitle != null &&
+                                          session.bookTitle!.isNotEmpty)
+                                        Text(
+                                          session.bookTitle!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : Colors.black87,
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                ),
-                            ],
                           ),
                         ),
                       );
@@ -298,7 +328,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
                     // Live Current Time Indicator Needle (if viewing today)
                     if (_selectedDay == today) _buildLiveTimeNeedle(now, colorScheme.primary),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -306,6 +337,65 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         ],
       ),
     );
+  }
+
+  List<_CalendarSessionSegment> _layoutOverlappingSegments(
+    List<_CalendarSessionSegment> segments,
+  ) {
+    if (segments.length < 2) return segments;
+
+    final sorted = [...segments]
+      ..sort((a, b) {
+        final byStart = a.top.compareTo(b.top);
+        return byStart != 0 ? byStart : b.height.compareTo(a.height);
+      });
+
+    final result = <_CalendarSessionSegment>[];
+    var cluster = <_CalendarSessionSegment>[];
+    var clusterEnd = -1.0;
+
+    void flushCluster() {
+      if (cluster.isEmpty) return;
+      final laneEnds = <double>[];
+      final assignments = <_CalendarSessionSegment, int>{};
+
+      for (final segment in cluster) {
+        var lane = laneEnds.indexWhere((end) => end <= segment.top);
+        if (lane == -1) {
+          lane = laneEnds.length;
+          laneEnds.add(segment.top + segment.height);
+        } else {
+          laneEnds[lane] = segment.top + segment.height;
+        }
+        assignments[segment] = lane;
+      }
+
+      final laneCount = laneEnds.length;
+      for (final segment in cluster) {
+        result.add(_CalendarSessionSegment(
+          session: segment.session,
+          top: segment.top,
+          height: segment.height,
+          durationMs: segment.durationMs,
+          laneIndex: assignments[segment]!,
+          laneCount: laneCount,
+        ));
+      }
+      cluster = [];
+      clusterEnd = -1.0;
+    }
+
+    for (final segment in sorted) {
+      final end = segment.top + segment.height;
+      if (cluster.isNotEmpty && segment.top >= clusterEnd) {
+        flushCluster();
+      }
+      cluster.add(segment);
+      if (end > clusterEnd) clusterEnd = end;
+    }
+    flushCluster();
+
+    return result;
   }
 
   Widget _buildWeekdayStrip(
