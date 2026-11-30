@@ -90,13 +90,20 @@ begin
  where user_a=least(me,other) and user_b=greatest(me,other) and requester=other and status='pending';
  if not found then raise exception 'No incoming friend request'; end if;
 end $$;
+create function public.friend_remove(other uuid) returns void language plpgsql security definer set search_path='' as $
+declare me uuid:=auth.uid();
+begin
+ if me is null or other is null or me=other then raise insufficient_privilege; end if;
+ delete from public.friend_links where user_a=least(me,other) and user_b=greatest(me,other)
+ and status='accepted';
+end $;
 create function public.friend_heartbeat(visible boolean default true) returns void language plpgsql security definer set search_path='' as $$
 begin
  if auth.uid() is null then raise insufficient_privilege; end if;
  perform public.friend_self();
  update public.friend_profiles set last_seen_at=case when visible then now() else null end,show_online=visible where user_id=auth.uid();
 end $$;
-revoke all on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean) from public,anon;
-grant execute on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean) to authenticated;
+revoke all on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean),public.friend_remove(uuid) from public,anon;
+grant execute on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean),public.friend_remove(uuid) to authenticated;
 -- Realtime stream for authenticated participants; RLS still gates each row.
 alter publication supabase_realtime add table public.friend_chat_messages;
