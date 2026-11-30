@@ -228,10 +228,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                       ),
                       onPressed: () async {
                         final mins = int.tryParse(minsCtrl.text.trim());
-                        if (mins == null || mins <= 0) {
+                        if (mins == null || mins <= 0 || mins > 1440) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('Enter a duration greater than zero minutes.'),
+                              content: Text('Enter a duration between 1 minute and 24 hours.'),
                               behavior: SnackBarBehavior.floating,
                             ),
                           );
@@ -388,11 +388,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         onPressed: () async {
                           final minutes =
                               int.tryParse(durationText.trim());
-                          if (minutes == null || minutes <= 0 || minutes > 525600) {
+                          if (minutes == null || minutes <= 0 || minutes > 1440) {
                             ScaffoldMessenger.of(sheetContext).showSnackBar(
                               const SnackBar(
                                 content: Text(
-                                  'Enter a duration between 1 minute and 1 year.',
+                                  'Enter a duration between 1 minute and 24 hours.',
                                 ),
                               ),
                             );
