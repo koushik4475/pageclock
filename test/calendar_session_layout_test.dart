@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:pageclock/core/models/reading_session.dart';
+import 'package:pageclock/core/format/formatters.dart';
 import 'package:pageclock/core/settings/app_settings.dart';
 import 'package:pageclock/features/calendar/calendar_screen.dart';
 
@@ -184,4 +185,46 @@ void main() {
           : '$layoutException',
     );
   });
+  testWidgets('calendar date picker jumps directly to another day', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final preferences = await SharedPreferences.getInstance();
+    final now = DateTime.now();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(preferences),
+        ],
+        child: MaterialApp(
+          home: CalendarScreen(sessions: const []),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('calendar-date-picker')));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+
+    // The first day of the displayed month is always a valid date and avoids
+    // relying on the CI machine's current day.
+    await tester.tap(find.text('1').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    final expected = AppFormatters.formatDate(
+      DateTime(now.year, now.month, 1),
+      'YYYY-MM-DD',
+    ).toUpperCase();
+    final selectedDate = tester.widget<Text>(
+      find.byKey(const ValueKey('calendar-selected-date')),
+    );
+    expect(selectedDate.data, expected);
+  });
+
 }
