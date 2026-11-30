@@ -654,11 +654,48 @@ class _AdminPanelCard extends StatelessWidget {
       if (footer != null) ...[const SizedBox(height: 10), footer!],
     ]));
 }
-class AdminClientDetailScreen extends StatelessWidget {
+class AdminClientDetailScreen extends ConsumerStatefulWidget {
   final AdminClient client;
   const AdminClientDetailScreen({super.key, required this.client});
   @override
+  ConsumerState<AdminClientDetailScreen> createState() => _AdminClientDetailScreenState();
+}
+
+class _AdminClientDetailScreenState extends ConsumerState<AdminClientDetailScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // A directory snapshot must never be presented as current client analytics.
+    Future.microtask(() { if (mounted) ref.invalidate(adminDashboardProvider); });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final fresh = ref.watch(adminDashboardProvider);
+    return fresh.when(
+      loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
+      error: (error, stack) => Scaffold(
+        appBar: AppBar(title: const Text('Client analytics')),
+        body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Could not verify current focus statistics.'),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: () => ref.invalidate(adminDashboardProvider), child: const Text('Retry')),
+        ])),
+      ),
+      data: (data) {
+        AdminClient? client;
+        for (final candidate in data.clients) {
+          if (candidate.id == widget.client.id) { client = candidate; break; }
+        }
+        if (client == null) {
+          return const Scaffold(body: Center(child: Text('Client not found in current analytics.')));
+        }
+        return _buildVerifiedDetails(context, client);
+      },
+    );
+  }
+
+  Widget _buildVerifiedDetails(BuildContext context, AdminClient client) {
     final cs = Theme.of(context).colorScheme;
     final entries = client.dailyFocusMs.entries.toList()..sort((a,b) => a.key.compareTo(b.key));
     final points = entries.skip(entries.length > 30 ? entries.length - 30 : 0).map((e) =>
