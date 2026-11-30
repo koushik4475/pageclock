@@ -94,7 +94,7 @@ create function public.friend_heartbeat(visible boolean default true) returns vo
 begin
  if auth.uid() is null then raise insufficient_privilege; end if;
  perform public.friend_self();
- update public.friend_profiles set last_seen_at=now(),show_online=visible where user_id=auth.uid();
+ update public.friend_profiles set last_seen_at=case when visible then now() else null end,show_online=visible where user_id=auth.uid();
 end $$;
 revoke all on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean) from public,anon;
 grant execute on function public.friend_self(),public.friend_find(text),public.friend_request(text),public.friend_respond(uuid,boolean),public.friend_heartbeat(boolean) to authenticated;
