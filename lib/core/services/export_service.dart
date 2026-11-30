@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:csv/csv.dart';
 import '../models/reading_session.dart';
+import '../models/subject.dart';
 
 class SessionExportService {
   static String exportToCsv(List<ReadingSession> sessions) {
@@ -122,48 +123,217 @@ class SessionExportService {
     try {
       final decoded = jsonDecode(rawJson);
       if (decoded is List) {
-        // Legacy v1 array format
-        final sessions = decoded
-            .map((item) => ReadingSession.fromMap(item as Map<String, dynamic>))
-            .toList();
+        // Legacy v1 array format.
         return BackupParseResult(
           schema: 1,
-          sessions: sessions,
+          sessions: _decodeSessions(decoded),
           settings: null,
-          subjects: [],
+          subjects: const [],
         );
       }
 
-      if (decoded is Map<String, dynamic>) {
-        final schema = (decoded['schema'] as num?)?.toInt() ?? 1;
-        final rawSessions = (decoded['sessions'] as List<dynamic>?) ?? [];
-        final sessions = rawSessions
-            .map((item) => ReadingSession.fromMap(item as Map<String, dynamic>))
-            .toList();
-        final settings = decoded['settings'] as Map<String, dynamic>?;
-        final rawSubjects = (decoded['subjects'] as List<dynamic>?) ?? [];
-        final subjects = rawSubjects.cast<Map<String, dynamic>>();
+      if (decoded is! Map<String, dynamic>) {
+        return BackupParseResult(
+          schema: 0,
+          sessions: const [],
+          errorMessage: 'Invalid JSON backup structure.',
+        );
+      }
 
+      final rawSchema = decoded['schema'];
+      final schema = rawSchema == null
+          ? 1
+          : rawSchema is num && rawSchema == rawSchema.toInt()
+              ? rawSchema.toInt()
+              : 0;
+      if (schema < 1 || schema > 2) {
         return BackupParseResult(
           schema: schema,
-          sessions: sessions,
-          settings: settings,
-          subjects: subjects,
+          sessions: const [],
+          errorMessage: schema == 0
+              ? 'Backup schema version must be a positive integer.'
+              : 'Unsupported backup schema version: $schema. Update PageClock before importing this backup.',
+        );
+      }
+
+      final rawSessions = decoded['sessions'];
+      if (rawSessions == null && schema >= 2) {
+        return BackupParseResult(
+          schema: schema,
+          sessions: const [],
+          errorMessage: 'Backup is missing its sessions collection.',
+        );
+      }
+      if (rawSessions != null && rawSessions is! List) {
+        return BackupParseResult(
+          schema: schema,
+          sessions: const [],
+          errorMessage: 'Backup sessions must be a list.',
+        );
+      }
+
+      final rawSubjects = decoded['subjects'];
+      if (rawSubjects != null && rawSubjects is! List) {
+        return BackupParseResult(
+          schema: schema,
+          sessions: const [],
+          errorMessage: 'Backup subjects must be a list.',
+        );
+      }
+
+      final subjects = <Map<String, dynamic>>[];
+      final subjectIds = <String>{};
+      final activeNames = <String>{};
+      final subjectRows = rawSubjects as List? ?? const [];
+      for (var index = 0; index < subjectRows.length; index++) {
+        final item = subjectRows[index];
+        if (item is! Map) {
+          return BackupParseResult(
+            schema: schema,
+            sessions: const [],
+            errorMessage: 'Backup subject ${index + 1} must be an object.',
+          );
+        }
+        final subject = Map<String, dynamic>.from(item);
+        final id = subject['id'];
+        final name = subject['name'];
+        final color = subject['color'];
+        final archived = subject['archived'] ?? false;
+        if (id is! String || id.trim().isEmpty ||
+            name is! String || name.trim().isEmpty ||
+            color is! String || color.trim().isEmpty ||
+            archived is! bool) {
+          return BackupParseResult(
+            schema: schema,
+            sessions: const [],
+            errorMessage: 'Backup subject ${index + 1} has invalid required fields.',
+          );
+        }
+        if (!subjectIds.add(id)) {
+          return BackupParseResult(
+            schema: schema,
+            sessions: const [],
+            errorMessage: 'Backup contains duplicate subject ID "$id".',
+          );
+        }
+        if (!archived && !activeNames.add(name.trim().toLowerCase())) {
+          return BackupParseResult(
+            schema: schema,
+            sessions: const [],
+            errorMessage: 'Backup contains duplicate active subject name "$name".',
+          );
+        }
+        subjects.add(subject);
+      }
+
+      final rawSettings = decoded['settings'];
+      if (rawSettings != null && rawSettings is! Map) {
+        return BackupParseResult(
+          schema: schema,
+          sessions: const [],
+          errorMessage: 'Backup settings must be an object.',
         );
       }
 
       return BackupParseResult(
-        schema: 0,
-        sessions: [],
-        errorMessage: 'Invalid JSON backup structure.',
+        schema: schema,
+        sessions: _decodeSessions(rawSessions as List? ?? const []),
+        settings: rawSettings == null
+            ? null
+            : Map<String, dynamic>.from(rawSettings as Map),
+        subjects: subjects,
       );
     } catch (e) {
       return BackupParseResult(
         schema: 0,
-        sessions: [],
+        sessions: const [],
         errorMessage: 'Malformed JSON backup file: $e',
       );
     }
+  }
+
+  static List<ReadingSession> _decodeSessions(List<dynamic> rawSessions) {
+    final sessions = <ReadingSession>[];
+    for (var index = 0; index < rawSessions.length; index++) {
+      final item = rawSessions[index];
+      if (item is! Map) {
+        throw FormatException('Session ${index + 1} must be an object.');
+      }
+      try {
+        sessions.add(
+          ReadingSession.fromMap(Map<String, dynamic>.from(item)),
+        );
+      } catch (error) {
+        throw FormatException('Session ${index + 1} is invalid: $error');
+      }
+    }
+    return sessions;
+  }
+
+  /// Builds a non-destructive merge plan for subject records in a backup.
+  ///
+  /// Existing local records always win. When an imported active subject has
+  /// the same normalized name as a local active subject, session references
+  /// are mapped to the local ID instead of creating a duplicate. An ID reused
+  /// for a different local subject is rejected to prevent misattribution.
+  static SubjectBackupPlan planSubjectImport({
+    required List<Map<String, dynamic>> backupSubjects,
+    required List<Subject> existingSubjects,
+  }) {
+    final existingById = <String, Subject>{
+      for (final subject in existingSubjects) subject.id: subject,
+    };
+    final activeByName = <String, Subject>{
+      for (final subject in existingSubjects)
+        if (!subject.archived) subject.name.trim().toLowerCase(): subject,
+    };
+    final seenIds = <String>{};
+    final seenActiveNames = <String>{};
+    final subjectsToImport = <Subject>[];
+    final subjectIdMap = <String, String>{};
+
+    for (var index = 0; index < backupSubjects.length; index++) {
+      final incoming = Subject.fromMap(backupSubjects[index]);
+      final normalizedName = incoming.name.trim().toLowerCase();
+      if (incoming.id.trim().isEmpty || normalizedName.isEmpty) {
+        throw FormatException('Backup subject ${index + 1} has an empty ID or name.');
+      }
+      if (!seenIds.add(incoming.id)) {
+        throw FormatException('Backup contains duplicate subject ID "${incoming.id}".');
+      }
+      if (!incoming.archived && !seenActiveNames.add(normalizedName)) {
+        throw FormatException('Backup contains duplicate active subject name "${incoming.name}".');
+      }
+
+      final sameId = existingById[incoming.id];
+      if (sameId != null) {
+        if (sameId.name.trim().toLowerCase() != normalizedName) {
+          throw FormatException(
+            'Subject ID "${incoming.id}" is already used by a different local subject. Rename or resolve that subject before importing.',
+          );
+        }
+        subjectIdMap[incoming.id] = sameId.id;
+        continue;
+      }
+
+      if (!incoming.archived) {
+        final sameName = activeByName[normalizedName];
+        if (sameName != null) {
+          subjectIdMap[incoming.id] = sameName.id;
+          continue;
+        }
+      }
+
+      subjectsToImport.add(incoming);
+      existingById[incoming.id] = incoming;
+      if (!incoming.archived) activeByName[normalizedName] = incoming;
+      subjectIdMap[incoming.id] = incoming.id;
+    }
+
+    return SubjectBackupPlan(
+      subjectsToImport: subjectsToImport,
+      subjectIdMap: subjectIdMap,
+    );
   }
 
   static String exportToJson(List<ReadingSession> sessions) {
@@ -175,6 +345,17 @@ class SessionExportService {
     final parsed = parseBackup(jsonData);
     return parsed.sessions;
   }
+}
+
+class SubjectBackupPlan {
+  final List<Subject> subjectsToImport;
+  final Map<String, String> subjectIdMap;
+
+  SubjectBackupPlan({
+    required List<Subject> subjectsToImport,
+    required Map<String, String> subjectIdMap,
+  })  : subjectsToImport = List.unmodifiable(subjectsToImport),
+        subjectIdMap = Map.unmodifiable(subjectIdMap);
 }
 
 class BackupParseResult {
