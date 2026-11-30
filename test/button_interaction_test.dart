@@ -120,11 +120,18 @@ void main() {
       await tester.tap(find.text('Save Entry'));
       await tester.pumpAndSettle();
 
+      const validationMessage =
+          'Enter a duration between 1 minute and 24 hours.';
       expect(find.text('Add Time Entry'), findsOneWidget);
-      expect(
-        find.text('Enter a duration greater than zero minutes.'),
-        findsOneWidget,
-      );
+      expect(find.text(validationMessage), findsOneWidget);
+
+      // The new 24-hour ceiling must reject implausibly large manual entries too.
+      await tester.enterText(find.byType(TextField).at(1), '1441');
+      await tester.tap(find.text('Save Entry'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Time Entry'), findsOneWidget);
+      expect(find.text(validationMessage), findsOneWidget);
       expect(await inMemoryRepo.getAllSessions(), isEmpty);
     });
 
