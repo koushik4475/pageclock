@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'admin_service.dart';
 import 'client_operations.dart';
+import 'marketing_studio.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -127,6 +128,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                       ],
                       if (section == 'Activity')
                         _AdminActivityPanel(clients: data.clients),
+                      if (section == 'Marketing')
+                        MarketingStudio(clients: data.clients),
                       if (section == 'Settings')
                         const _AdminSettingsPanel(),
                     ]),
@@ -154,6 +157,7 @@ const _destinations = [
   (label: 'Clients', icon: Icons.people_alt_outlined),
   (label: 'Analytics', icon: Icons.query_stats_rounded),
   (label: 'Activity', icon: Icons.history_rounded),
+  (label: 'Marketing', icon: Icons.campaign_outlined),
   (label: 'Settings', icon: Icons.tune_rounded),
 ];
 
@@ -200,6 +204,7 @@ class _AdminHeading extends StatelessWidget {
       'Clients' => 'Client directory',
       'Analytics' => 'Community analytics',
       'Activity' => 'Recent registrations',
+      'Marketing' => 'Marketing studio',
       'Settings' => 'Admin settings',
       _ => 'Community overview',
     };
