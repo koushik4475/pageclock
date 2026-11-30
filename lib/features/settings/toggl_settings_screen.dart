@@ -11,7 +11,6 @@ import '../../core/cloud/cloud_config.dart';
 import '../../core/engine/stopwatch_engine.dart';
 import '../../core/navigation/main_tab_navigation.dart';
 import '../../core/models/reading_session.dart';
-import '../../core/models/subject.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/completion_sound_service.dart';
 import '../../core/repository/session_repository.dart';
