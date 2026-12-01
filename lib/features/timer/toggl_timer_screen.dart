@@ -707,7 +707,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           },
         ),
       ),
-    ).whenComplete(durationController.dispose);
+    ).then<void>((_) => durationController.dispose()));
   }
 
   Future<void> _deleteSessionWithUndo(ReadingSession session) async {
