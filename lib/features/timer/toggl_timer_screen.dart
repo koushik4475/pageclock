@@ -646,7 +646,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                 }
                               } on FormatException catch (error) {
                                 ScaffoldMessenger.of(sheetContext).showSnackBar(
-                                  SnackBar(content: Text(error.message)),
+                                  SnackBar(content: Text(error.message.toString())),
                                 );
                                 return;
                               } on StateError catch (error) {
