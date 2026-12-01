@@ -9,7 +9,7 @@ import '../models/reading_session.dart';
 class SessionTimeEdit {
   const SessionTimeEdit._();
 
-  static const int maxActiveDurationMs = Duration(days: 1).inMilliseconds;
+  static const int maxActiveDurationMs = 24 * 60 * 60 * 1000;
 
   static ReadingSession apply({
     required ReadingSession session,
