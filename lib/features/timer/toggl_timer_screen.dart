@@ -285,7 +285,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   ) {
     var description = session.note ?? '';
     var durationText =
-        (session.durationMs / 60000).round().clamp(1, 1440).toString();
+        (session.durationMs / 60000).round().clamp(1, 525600).toString();
     final durationController = TextEditingController(text: durationText);
     final projects = <String>{
       ...availableProjects,
