@@ -174,13 +174,39 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  AppFormatters.formatDate(_selectedDay, settings.dateFormat).toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2,
-                    color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          AppFormatters.formatDate(_selectedDay, settings.dateFormat).toUpperCase(),
+                          key: const ValueKey('calendar-selected-date'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.2,
+                            color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('calendar-date-picker'),
+                        tooltip: 'Jump to date',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        icon: Icon(
+                          Icons.calendar_month_rounded,
+                          size: 18,
+                          color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                        ),
+                        onPressed: _pickDate,
+                      ),
+                    ],
                   ),
                 ),
                 Text(
@@ -337,6 +363,20 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDay,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+      helpText: 'Jump to date',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _selectedDay = DateTime(picked.year, picked.month, picked.day);
+    });
   }
 
   List<_CalendarSessionSegment> _layoutOverlappingSegments(
