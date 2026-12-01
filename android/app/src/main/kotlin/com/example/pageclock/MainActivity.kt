@@ -48,6 +48,23 @@ class MainActivity : FlutterActivity() {
                     )
                     return@setMethodCallHandler
                 }
+                val validCachedApk =
+                    apk.isFile &&
+                    apk.canRead() &&
+                    apk.path.startsWith(cacheRoot) &&
+                    apk.name.endsWith(".apk", ignoreCase = true)
+                if (!validCachedApk) {
+                    result.error(
+                        "INVALID_APK_FILE",
+                        "The installer only accepts readable APK files inside PageClock's temporary cache.",
+                        null
+                    )
+                    return@setMethodCallHandler
+                }
+
+                // Do not read any payload bytes until the canonical path has
+                // been proven to be a regular APK inside the private cache.
+                val validSize = apk.length() in 1L..(200L * 1024L * 1024L)
                 val hasZipHeader = runCatching {
                     apk.inputStream().use { input ->
                         val header = ByteArray(4)
@@ -58,18 +75,10 @@ class MainActivity : FlutterActivity() {
                             header[3] == 0x04.toByte()
                     }
                 }.getOrDefault(false)
-                val validSize = apk.length() in 1L..(200L * 1024L * 1024L)
-                if (
-                    !apk.isFile ||
-                    !apk.canRead() ||
-                    !apk.path.startsWith(cacheRoot) ||
-                    !apk.name.endsWith(".apk", ignoreCase = true) ||
-                    !validSize ||
-                    !hasZipHeader
-                ) {
+                if (!validSize || !hasZipHeader) {
                     result.error(
                         "INVALID_APK_FILE",
-                        "Only a readable, ZIP-formatted APK up to 200 MB inside PageClock's temporary cache can be installed.",
+                        "The cached APK must be ZIP-formatted, non-empty and no larger than 200 MB.",
                         null
                     )
                     return@setMethodCallHandler
