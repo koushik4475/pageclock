@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
+import 'package:pasteboard/pasteboard.dart';
+import 'campaign_message.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -7,7 +11,9 @@ import 'admin_service.dart';
 /// Admin-only campaign composer. Email delivery is intentionally not offered
 /// without a verified provider, suppression list and unsubscribe endpoint.
 class MarketingStudio extends StatefulWidget {
-  const MarketingStudio({super.key, required this.clients});
+  const MarketingStudio({super.key, required this.clients, this.fixedRecipient, this.selectAll = false});
+  final String? fixedRecipient;
+  final bool selectAll;
   final List<AdminClient> clients;
   @override State<MarketingStudio> createState() => _MarketingStudioState();
 }
@@ -20,7 +26,26 @@ class _MarketingStudioState extends State<MarketingStudio> {
   bool all = false, sending = false;
   String channel = 'Inbox';
   String template = 'Focus challenge';
-  String? feedback;
+  String? feedback, attachment, lastPayload, requestId;
+
+  Future<void> attach(bool fromClipboard) async {
+    try {
+      final bytes = fromClipboard ? await Pasteboard.image :
+        (await FilePicker.platform.pickFiles(type: FileType.custom,
+          allowedExtensions: ['png','jpg','jpeg'], withData: true))?.files.single.bytes;
+      if (!mounted) return;
+      if (bytes == null) {
+        if (fromClipboard) setState(() => feedback = 'Copy a PNG or JPEG image, or choose an image file.');
+        return;
+      }
+      if (bytes.length > 512 * 1024) throw const FormatException();
+      final encoded = base64Encode(bytes);
+      if (!encoded.startsWith('iVBORw0KGgo') && !encoded.startsWith('/9j/')) throw const FormatException();
+      setState(() {attachment = encoded; feedback = null;});
+    } catch (_) {
+      if (mounted) setState(() => feedback = 'Choose a PNG or JPEG up to 512 KB.');
+    }
+  }
 
   static const templates = <String,String>{
     'Focus challenge': '<h1>Ready for your next focus session?</h1><p>Set aside 25 minutes for what matters today.</p><p>Open PageClock and start your focus timer.</p>',
@@ -29,22 +54,15 @@ class _MarketingStudioState extends State<MarketingStudio> {
     'Custom HTML': '<h1>Your headline</h1><p>Write your announcement here.</p>',
   };
 
-  @override void initState() { super.initState(); editor.text = templates[template]!; }
+  @override void initState() { super.initState(); editor.text = templates[template]!; all = widget.selectAll; if (widget.fixedRecipient != null) selected.add(widget.fixedRecipient!); }
   @override void dispose() { search.dispose(); subject.dispose(); editor.dispose(); super.dispose(); }
 
-  String get plainText => editor.text
-    .replaceAll(RegExp(r'<(script|style)[^>]*>[\s\S]*?</\1>',caseSensitive:false),'')
-    .replaceAll(RegExp(r'<br\s*/?>',caseSensitive:false),'\n')
-    .replaceAll(RegExp(r'</(p|div|h[1-6]|li)>',caseSensitive:false),'\n')
-    .replaceAll(RegExp(r'<[^>]+>'),'')
-    .replaceAll('&nbsp;',' ').replaceAll('&amp;','&')
-    .replaceAll('&lt;','<').replaceAll('&gt;','>')
-    .trim();
+  String get plainText => campaignText(editor.text).toPlainText().trim();
 
   Future<void> sendInbox() async {
     if (sending || channel != 'Inbox') return;
-    final title=subject.text.trim(), body=plainText;
-    if (title.isEmpty || body.isEmpty || title.length>120 || body.length>1800) {
+    final title=subject.text.trim(), body=plainText, source=editor.text, image=attachment;
+    if (title.isEmpty || (body.isEmpty && image == null) || title.length>120 || body.length>1800) {
       setState(()=>feedback='Enter a subject (up to 120 characters) and message (up to 1800 characters).');
       return;
     }
@@ -57,21 +75,20 @@ class _MarketingStudioState extends State<MarketingStudio> {
         FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Send'))]));
     if (confirmed!=true || !mounted)return;
     setState(()=>sending=true);
-    var success=0;
     try {
-      // Each recipient is targeted explicitly. Never pass null to manage_client
-      // because that broadcasts to all clients, bypassing the selection.
-      final requestIds = {for (final id in targets) id: const Uuid().v4()};
-      for (final id in targets) {
-        try {
-          await Supabase.instance.client.rpc('manage_client',params:{
-            'operation':'notify','target':id,'message':'$title\n\n$body',
-            'request_id':requestIds[id],
-          });
-          success++;
-        } catch (_) { /* Preserve partial failure count; no false success. */ }
+      targets.sort();
+      final payload = jsonEncode([targets,title,source,image]);
+      if (lastPayload != payload) {
+        requestId = const Uuid().v4();
+        lastPayload = payload;
       }
-      if(mounted)setState(()=>feedback='Delivered to $success of ${targets.length} client inboxes. ${targets.length-success} failed.');
+      final count = await Supabase.instance.client.rpc('send_campaign', params: {
+        'request_id':requestId, 'recipients':targets, 'title':title, 'html':source,
+        'fallback':'$title\n\n$body'.trim(), 'image_data':image,
+      });
+      if (mounted) setState(() => feedback='Delivered to $count client inboxes.');
+    } catch (_) {
+      if (mounted) setState(() => feedback='Delivery unconfirmed. Check recipient access and retry.');
     } finally {if(mounted)setState(()=>sending=false);}
   }
 
@@ -100,24 +117,24 @@ class _MarketingStudioState extends State<MarketingStudio> {
         items:templates.keys.map((name)=>DropdownMenuItem(value:name,child:Text(name))).toList(),
         onChanged:(value){if(value!=null)setState((){template=value;editor.text=templates[value]!;});}),
       const SizedBox(height:12),
-      TextField(controller:subject,maxLength:120,decoration:const InputDecoration(labelText:'Subject / notification title',border:OutlineInputBorder())),
+      TextField(controller:subject,onChanged:(_)=>setState((){}),maxLength:120,decoration:const InputDecoration(labelText:'Subject / notification title',border:OutlineInputBorder())),
       const SizedBox(height:12),
       TextField(controller:editor,minLines:6,maxLines:12,maxLength:12000,
         onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'HTML source',alignLabelWithHint:true,border:OutlineInputBorder())),
       const SizedBox(height:10),
-      Text('Message preview (plain text)',style:theme.textTheme.titleMedium),
-      const SizedBox(height:6),
-      Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(subject.text.isEmpty?'Untitled':subject.text,style:theme.textTheme.titleLarge),
-        const Divider(),
-        SelectableText(plainText.isEmpty?'Your preview will appear here.':plainText),
-      ]))),
-      const SizedBox(height:8),
-      const Text('HTML rendering is not available in this preview. Inbox messages are plain text; HTML is never executed on client devices.'),
+      Wrap(spacing: 8, children: [
+        OutlinedButton(onPressed: () => attach(true), child: const Text('Paste image')),
+        OutlinedButton(onPressed: () => attach(false), child: const Text('Choose image')),
+        if (attachment != null) TextButton(onPressed: () => setState(() => attachment=null), child: const Text('Remove image')),
+      ]),
+      Text('Inbox preview',style:theme.textTheme.titleMedium),
+      Card(child:Padding(padding:const EdgeInsets.all(16),child:CampaignMessage(
+        title:subject.text,source:editor.text,image:attachment))),
       const SizedBox(height:18),
       Text('Audience',style:theme.textTheme.titleMedium),
-      CheckboxListTile(value:all,onChanged:(v)=>setState(()=>all=v??false),title:const Text('All registered clients'),subtitle:Text('${widget.clients.length} accounts')),
-      if(!all) ...[
+      if (widget.fixedRecipient != null) Text(widget.clients.single.name)
+      else CheckboxListTile(value:all,onChanged:(v)=>setState(()=>all=v??false),title:const Text('All registered clients'),subtitle:Text('${widget.clients.length} accounts')),
+      if(!all && widget.fixedRecipient == null) ...[
         TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Search clients by name or email',border:OutlineInputBorder())),
         const SizedBox(height:6),
         SizedBox(height:240,child:ListView.builder(itemCount:visible.length,itemBuilder:(context,i){
