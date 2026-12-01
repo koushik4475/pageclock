@@ -286,7 +286,6 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     var description = session.note ?? '';
     var durationText =
         (session.durationMs / 60000).round().clamp(1, 525600).toString();
-    final durationController = TextEditingController(text: durationText);
     final projects = <String>{
       ...availableProjects,
       session.subjectName,
@@ -345,10 +344,6 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     editedEndLocal.difference(editedStartLocal).inMilliseconds;
                 durationText =
                     (activeMs / 60000).round().clamp(0, 1440).toString();
-                durationController.value = TextEditingValue(
-                  text: durationText,
-                  selection: TextSelection.collapsed(offset: durationText.length),
-                );
               });
             }
 
@@ -379,10 +374,6 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     editedEndLocal.difference(editedStartLocal).inMilliseconds;
                 durationText =
                     (activeMs / 60000).round().clamp(0, 1440).toString();
-                durationController.value = TextEditingValue(
-                  text: durationText,
-                  selection: TextSelection.collapsed(offset: durationText.length),
-                );
               });
             }
 
@@ -471,7 +462,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         ),
                         const SizedBox(height: 12),
                         TextFormField(
-                          controller: durationController,
+                          key: ValueKey('edit-entry-duration-$durationText'),
+                          initialValue: durationText,
                           onChanged: (value) {
                             durationText = value;
                             durationWasEdited = true;
@@ -612,7 +604,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                   );
                                 } else if (durationWasEdited) {
                                   final minutes =
-                                      int.tryParse(durationController.text.trim());
+                                      int.tryParse(durationText.trim());
                                   if (minutes == null ||
                                       minutes <= 0 ||
                                       minutes > 1440) {
@@ -706,7 +698,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             );
           },
         ),
-      ).then<void>((_) => durationController.dispose()),
+      ),
     );
   }
 
