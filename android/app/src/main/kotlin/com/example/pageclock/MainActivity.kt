@@ -28,12 +28,48 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
 
-                val apk = File(path).canonicalFile
-                val cacheRoot = cacheDir.canonicalFile.path + File.separator
-                if (!apk.isFile || !apk.canRead() || !apk.path.startsWith(cacheRoot)) {
+                val apk = try {
+                    File(path).canonicalFile
+                } catch (error: Exception) {
                     result.error(
-                        "APK_NOT_READABLE",
-                        "The verified APK must be a readable file inside PageClock's temporary cache.",
+                        "INVALID_APK_PATH",
+                        "The APK path could not be resolved.",
+                        error.message
+                    )
+                    return@setMethodCallHandler
+                }
+                val cacheRoot = try {
+                    cacheDir.canonicalFile.path + File.separator
+                } catch (error: Exception) {
+                    result.error(
+                        "APK_CACHE_UNAVAILABLE",
+                        "PageClock's temporary cache is unavailable.",
+                        error.message
+                    )
+                    return@setMethodCallHandler
+                }
+                val hasZipHeader = runCatching {
+                    apk.inputStream().use { input ->
+                        val header = ByteArray(4)
+                        input.read(header) == 4 &&
+                            header[0] == 0x50.toByte() &&
+                            header[1] == 0x4B.toByte() &&
+                            header[2] == 0x03.toByte() &&
+                            header[3] == 0x04.toByte()
+                    }
+                }.getOrDefault(false)
+                val validSize = apk.length() in 1L..(200L * 1024L * 1024L)
+                if (
+                    !apk.isFile ||
+                    !apk.canRead() ||
+                    !apk.path.startsWith(cacheRoot) ||
+                    !apk.name.endsWith(".apk", ignoreCase = true) ||
+                    !validSize ||
+                    !hasZipHeader
+                ) {
+                    result.error(
+                        "INVALID_APK_FILE",
+                        "Only a readable, ZIP-formatted APK up to 200 MB inside PageClock's temporary cache can be installed.",
                         null
                     )
                     return@setMethodCallHandler
