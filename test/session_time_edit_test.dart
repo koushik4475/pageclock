@@ -5,13 +5,13 @@ import 'package:pageclock/core/services/session_time_edit.dart';
 ReadingSession _session({
   int pausedTotalMs = 0,
   List<PauseInterval> pauseIntervals = const [],
-  int? endedAtUtc,
+  bool unfinished = false,
 }) {
   const oldStart = 1_700_000_000_000;
   return ReadingSession(
     id: 'time-edit-entry',
     startedAtUtc: oldStart,
-    endedAtUtc: endedAtUtc ?? oldStart + 30 * 60 * 1000,
+    endedAtUtc: unfinished ? null : oldStart + 30 * 60 * 1000,
     durationMs: 30 * 60 * 1000,
     pausedTotalMs: pausedTotalMs,
     pauseIntervals: pauseIntervals,
@@ -111,7 +111,7 @@ void main() {
       final start = DateTime(2026, 12, 1, 9);
       expect(
         () => SessionTimeEdit.apply(
-          session: _session(endedAtUtc: null),
+          session: _session(unfinished: true),
           startLocal: start,
           endLocal: start.add(const Duration(minutes: 30)),
           updatedAtUtc: 1,
