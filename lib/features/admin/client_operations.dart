@@ -6,7 +6,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/notification_service.dart';
-import 'package:uuid/uuid.dart';
+import 'admin_service.dart';
+import 'campaign_message.dart';
+import 'marketing_studio.dart';
 
 import '../auth/application/auth_controller.dart';
 
@@ -17,38 +19,15 @@ final clientAdminStatusProvider = FutureProvider.autoDispose.family<Map<String, 
   return Map<String, dynamic>.from(result as Map);
 });
 
-Future<void> composeNotification(BuildContext context, {String? target, String? name}) async {
-  final requestId = const Uuid().v4();
-  var body = '';
-  var busy = false;
-  String? error;
-  await showDialog<void>(context: context, barrierDismissible: false, builder: (dialog) =>
-    StatefulBuilder(builder: (context, setState) => PopScope(canPop: !busy, child: AlertDialog(
-      title: Text(target == null ? 'Notify all clients' : 'Notify ${name ?? 'client'}'),
-      content: SingleChildScrollView(child: TextField(
-        autofocus: true, enabled: !busy, minLines: 2, maxLines: 6, maxLength: 2000,
-        decoration: InputDecoration(labelText: 'Inbox message', errorText: error),
-        onChanged: (value) => setState(() => body = value.trim()),
-      )),
-      actions: [
-        TextButton(onPressed: busy ? null : () => Navigator.pop(dialog), child: const Text('Cancel')),
-        FilledButton(onPressed: busy || body.isEmpty ? null : () async {
-          setState(() { busy = true; error = null; });
-          try {
-            await Supabase.instance.client.rpc('manage_client', params: {
-              'operation': 'notify', 'target': target, 'message': body, 'request_id': requestId,
-            });
-            if (dialog.mounted) {
-              final messenger = ScaffoldMessenger.maybeOf(dialog);
-              Navigator.pop(dialog);
-              messenger?.showSnackBar(const SnackBar(content: Text('Notification saved to the client inbox.')));
-            }
-          } catch (_) {
-            if (dialog.mounted) setState(() { busy = false; error = 'Delivery could not be confirmed. Retry or check access.'; });
-          }
-        }, child: Text(busy ? 'Sending…' : 'Send')),
-      ],
-    ))));
+Future<void> composeNotification(BuildContext context, {String? target, String? name,
+    List<AdminClient> clients = const []}) async {
+  await Navigator.push<void>(context, MaterialPageRoute(builder: (_) => Scaffold(
+    appBar: AppBar(title: Text(target == null ? 'Notify all clients' : 'Notify ${name ?? 'client'}')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      MarketingStudio(fixedRecipient: target, selectAll: target == null,
+        clients: target == null ? clients : [AdminClient.fromJson({'id':target,'name':name})]),
+    ]),
+  )));
 }
 
 class ClientActions extends ConsumerStatefulWidget {
@@ -121,7 +100,7 @@ final clientInboxProvider = FutureProvider.autoDispose((ref) async {
   if (uid == null) return <Map<String, dynamic>>[];
   final timer = Timer(const Duration(seconds: 30), ref.invalidateSelf);
   ref.onDispose(timer.cancel);
-  return Supabase.instance.client.from('client_messages').select('id,body,created_at')
+  return Supabase.instance.client.from('client_messages').select('id,body,created_at,campaign_id')
       .order('created_at', ascending: false).limit(100);
 });
 
@@ -139,7 +118,23 @@ class ClientInbox extends ConsumerWidget {
         ListView.separated(itemCount: messages.length, separatorBuilder: (_, __) => const Divider(),
           itemBuilder: (_, i) {
             final date = DateTime.parse(messages[i]['created_at'] as String).toLocal();
+            final campaignId = messages[i]['campaign_id'] as String?;
             return ListTile(title: Text(messages[i]['body'] as String),
+              trailing: campaignId == null ? null : const Icon(Icons.chevron_right),
+              onTap: campaignId == null ? null : () async {
+                try {
+                  final row = await Supabase.instance.client.from('campaign_content')
+                      .select('title,html,image_data').eq('id',campaignId).single();
+                  if (!context.mounted) return;
+                  await showDialog<void>(context:context,builder:(dialog)=>AlertDialog(
+                    content:SingleChildScrollView(child:CampaignMessage(title:row['title'] as String,
+                      source:row['html'] as String,image:row['image_data'] as String?)),
+                    actions:[TextButton(onPressed:()=>Navigator.pop(dialog),child:const Text('Close'))]));
+                } catch (_) {
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content:Text('Could not load message. Tap to retry.')));
+                }
+              },
               subtitle: Text(MaterialLocalizations.of(context).formatMediumDate(date)));
           }),
     ),

@@ -25,6 +25,8 @@ dependencies:
   printing: ^5.13.2
   # printing pulls image transitively; 4.11.1 fixes its archive API requirement.
   image: 4.11.1
+  html: ^0.15.4
+  pasteboard: ^0.5.0
   http: ^1.2.2
   package_info_plus: ^8.1.0
   open_filex: ^4.5.0

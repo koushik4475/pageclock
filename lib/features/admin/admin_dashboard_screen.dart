@@ -85,7 +85,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                     children: [
                       _AdminHeading(section: section),
                       if (section == 'Clients') Align(alignment: Alignment.centerLeft,
-                        child: OutlinedButton.icon(onPressed: () => composeNotification(context),
+                        child: OutlinedButton.icon(onPressed: () => composeNotification(context, clients: data.clients),
                           icon: const Icon(Icons.campaign_outlined), label: const Text('Notify all clients'))),
                       const SizedBox(height: 22),
                       if (section == 'Overview' || section == 'Analytics') ...[
