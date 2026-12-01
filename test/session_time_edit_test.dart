@@ -7,7 +7,7 @@ ReadingSession _session({
   List<PauseInterval> pauseIntervals = const [],
   bool unfinished = false,
 }) {
-  const oldStart = 1_700_000_000_000;
+  const oldStart = 1700000000000;
   return ReadingSession(
     id: 'time-edit-entry',
     startedAtUtc: oldStart,
@@ -35,7 +35,7 @@ void main() {
         session: session,
         startLocal: start,
         endLocal: end,
-        updatedAtUtc: 1_800_000_000_000,
+        updatedAtUtc: 1800000000000,
       );
 
       expect(updated.startedAtUtc, start.toUtc().millisecondsSinceEpoch);
@@ -46,7 +46,7 @@ void main() {
       expect(updated.createdAt, session.createdAt);
       expect(updated.note, session.note);
       expect(updated.subjectId, session.subjectId);
-      expect(updated.updatedAt, 1_800_000_000_000);
+      expect(updated.updatedAt, 1800000000000);
     });
 
     test('rejects an end time equal to or before the start time', () {
