@@ -66,6 +66,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Edit Time Entry'), findsOneWidget);
+
+    // Exact timestamp edits are disabled for paused sessions so the existing
+    // pause intervals remain aligned with their original UTC timestamps.
+    for (final key in const [
+      ValueKey('edit-entry-start-date'),
+      ValueKey('edit-entry-start-time'),
+      ValueKey('edit-entry-end-date'),
+      ValueKey('edit-entry-end-time'),
+    ]) {
+      final control = tester.widget<OutlinedButton>(find.byKey(key));
+      expect(control.onPressed, isNull);
+    }
     await tester.enterText(find.byType(TextField).at(0), 'Updated chapter');
     await tester.enterText(find.byType(TextField).at(1), '45');
     await tester.tap(find.text('Save Changes'));
