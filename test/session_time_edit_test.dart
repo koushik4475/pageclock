@@ -84,6 +84,78 @@ void main() {
       );
     });
 
+    test('edits active duration while preserving recorded pause timestamps', () {
+      const oldStart = 1700000000000;
+      final pause = PauseInterval(
+        startedAtUtc: oldStart + const Duration(minutes: 10).inMilliseconds,
+        endedAtUtc: oldStart + const Duration(minutes: 15).inMilliseconds,
+      );
+      final session = _session(
+        pausedTotalMs: const Duration(minutes: 5).inMilliseconds,
+        pauseIntervals: [pause],
+      );
+
+      final updated = SessionTimeEdit.applyDuration(
+        session: session,
+        durationMs: const Duration(minutes: 45).inMilliseconds,
+        updatedAtUtc: 1800000000000,
+      );
+
+      expect(updated.startedAtUtc, oldStart - const Duration(minutes: 20).inMilliseconds);
+      expect(updated.endedAtUtc, session.endedAtUtc);
+      expect(updated.durationMs, const Duration(minutes: 45).inMilliseconds);
+      expect(updated.pausedTotalMs, session.pausedTotalMs);
+      expect(updated.pauseIntervals, [pause]);
+      expect(updated.activeDurationMs(), const Duration(minutes: 45).inMilliseconds);
+      expect(updated.id, session.id);
+      expect(updated.createdAt, session.createdAt);
+      expect(updated.updatedAt, 1800000000000);
+    });
+
+    test('rejects a duration that would move a recorded pause outside the session', () {
+      const oldStart = 1700000000000;
+      final session = _session(
+        pausedTotalMs: const Duration(minutes: 5).inMilliseconds,
+        pauseIntervals: [
+          PauseInterval(
+            startedAtUtc: oldStart + const Duration(minutes: 10).inMilliseconds,
+            endedAtUtc: oldStart + const Duration(minutes: 15).inMilliseconds,
+          ),
+        ],
+      );
+
+      expect(
+        () => SessionTimeEdit.applyDuration(
+          session: session,
+          durationMs: const Duration(minutes: 10).inMilliseconds,
+          updatedAtUtc: 1,
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('rejects invalid duration and unfinished sessions', () {
+      final session = _session();
+      for (final duration in [0, SessionTimeEdit.maxActiveDurationMs + 1]) {
+        expect(
+          () => SessionTimeEdit.applyDuration(
+            session: session,
+            durationMs: duration,
+            updatedAtUtc: 1,
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => SessionTimeEdit.applyDuration(
+          session: _session(unfinished: true),
+          durationMs: const Duration(minutes: 20).inMilliseconds,
+          updatedAtUtc: 1,
+        ),
+        throwsStateError,
+      );
+    });
+
     test('refuses to rewrite paused sessions and their pause history', () {
       final start = DateTime(2026, 12, 1, 9);
       final session = _session(
