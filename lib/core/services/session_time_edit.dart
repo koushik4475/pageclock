@@ -11,6 +11,53 @@ class SessionTimeEdit {
 
   static const int maxActiveDurationMs = 24 * 60 * 60 * 1000;
 
+  /// Changes the active duration while keeping the original end and all
+  /// recorded pause timestamps intact.
+  ///
+  /// Legacy sessions with unlocated pause totals remain editable: their
+  /// existing [pausedTotalMs] is used to calculate the new start, while any
+  /// known pause intervals must still fit entirely inside the new time range.
+  static ReadingSession applyDuration({
+    required ReadingSession session,
+    required int durationMs,
+    required int updatedAtUtc,
+  }) {
+    final endUtc = session.endedAtUtc;
+    if (endUtc == null) {
+      throw StateError('Stop this session before editing its duration.');
+    }
+    if (durationMs <= 0 || durationMs > maxActiveDurationMs) {
+      throw FormatException('Enter a duration between 1 minute and 24 hours.');
+    }
+    if (session.pausedTotalMs < 0) {
+      throw FormatException('The recorded pause duration is invalid.');
+    }
+
+    final startUtc = endUtc - session.pausedTotalMs - durationMs;
+    if (startUtc >= endUtc) {
+      throw FormatException('The resulting session time range is invalid.');
+    }
+
+    for (final pause in session.pauseIntervals) {
+      if (pause.durationMs <= 0 ||
+          pause.startedAtUtc < startUtc ||
+          pause.endedAtUtc > endUtc) {
+        throw FormatException(
+          'This duration would move a recorded pause outside the session. '
+          'Choose a longer duration to preserve its pause history.',
+        );
+      }
+    }
+
+    final startLocal = DateTime.fromMillisecondsSinceEpoch(startUtc);
+    return session.copyWith(
+      startedAtUtc: startUtc,
+      durationMs: durationMs,
+      tzOffsetMin: startLocal.timeZoneOffset.inMinutes,
+      updatedAt: updatedAtUtc,
+    );
+  }
+
   static ReadingSession apply({
     required ReadingSession session,
     required DateTime startLocal,
