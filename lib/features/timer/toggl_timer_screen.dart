@@ -298,11 +298,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     );
     var durationWasEdited = false;
     var timesWereEdited = false;
-    final canEditDuration =
-        session.endedAtUtc != null &&
+    final canEditDuration = session.endedAtUtc != null;
+    final canEditExactTimes =
+        canEditDuration &&
         session.pausedTotalMs == 0 &&
         session.pauseIntervals.isEmpty;
-    final canEditExactTimes = canEditDuration;
 
     unawaited(
       showModalBottomSheet<void>(
@@ -453,6 +453,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         ),
                         const SizedBox(height: 12),
                         TextFormField(
+                          key: const ValueKey('edit-entry-description'),
                           initialValue: description,
                           onChanged: (value) => description = value,
                           textCapitalization: TextCapitalization.sentences,
@@ -486,7 +487,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                               ? 'Edit the exact local start and end times below, or change duration to keep the original end time.'
                               : session.endedAtUtc == null
                                   ? 'Stop this session before editing its duration or exact start and end times.'
-                                  : 'This entry contains pause history. Duration and exact time editing are disabled to preserve its recorded pause intervals. You can still change its description and project.',
+                                  : 'This entry contains pause history. You can adjust its active duration while keeping recorded pauses in place. Exact start and end time editing is disabled.',
                           style: Theme.of(sheetContext).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 14),
@@ -611,7 +612,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                     ScaffoldMessenger.of(sheetContext).showSnackBar(
                                       const SnackBar(
                                         content: Text(
-                                          'Duration editing is disabled for sessions with pause history.',
+                                          'Stop this session before editing its duration.',
                                         ),
                                       ),
                                     );
@@ -619,9 +620,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                   }
                                   final minutes =
                                       int.tryParse(durationText.trim());
-                                  if (minutes == null ||
-                                      minutes <= 0 ||
-                                      minutes > 1440) {
+                                  if (minutes == null) {
                                     ScaffoldMessenger.of(sheetContext).showSnackBar(
                                       const SnackBar(
                                         content: Text(
@@ -631,21 +630,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                     );
                                     return;
                                   }
-                                  final durationMs = minutes * 60000;
-                                  final startedAtUtc =
-                                      session.endedAtUtc! -
-                                      session.pausedTotalMs -
-                                      durationMs;
-                                  final startLocal =
-                                      DateTime.fromMillisecondsSinceEpoch(
-                                    startedAtUtc,
-                                  );
-                                  updated = session.copyWith(
-                                    startedAtUtc: startedAtUtc,
-                                    durationMs: durationMs,
-                                    tzOffsetMin:
-                                        startLocal.timeZoneOffset.inMinutes,
-                                    updatedAt: now,
+                                  updated = SessionTimeEdit.applyDuration(
+                                    session: session,
+                                    durationMs: minutes * 60000,
+                                    updatedAtUtc: now,
                                   );
                                 } else {
                                   updated = session.copyWith(updatedAt: now);
