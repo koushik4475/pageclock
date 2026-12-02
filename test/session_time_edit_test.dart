@@ -87,8 +87,8 @@ void main() {
     test('edits active duration while preserving recorded pause timestamps', () {
       const oldStart = 1700000000000;
       final pause = PauseInterval(
-        startedAtUtc: oldStart + const Duration(minutes: 10).inMilliseconds,
-        endedAtUtc: oldStart + const Duration(minutes: 15).inMilliseconds,
+        startedAtUtc: oldStart + 10 * 60 * 1000,
+        endedAtUtc: oldStart + 15 * 60 * 1000,
       );
       final session = _session(
         pausedTotalMs: const Duration(minutes: 5).inMilliseconds,
@@ -97,16 +97,16 @@ void main() {
 
       final updated = SessionTimeEdit.applyDuration(
         session: session,
-        durationMs: const Duration(minutes: 45).inMilliseconds,
+        durationMs: 45 * 60 * 1000,
         updatedAtUtc: 1800000000000,
       );
 
-      expect(updated.startedAtUtc, oldStart - const Duration(minutes: 20).inMilliseconds);
+      expect(updated.startedAtUtc, oldStart - 20 * 60 * 1000);
       expect(updated.endedAtUtc, session.endedAtUtc);
-      expect(updated.durationMs, const Duration(minutes: 45).inMilliseconds);
+      expect(updated.durationMs, 45 * 60 * 1000);
       expect(updated.pausedTotalMs, session.pausedTotalMs);
       expect(updated.pauseIntervals, [pause]);
-      expect(updated.activeDurationMs(), const Duration(minutes: 45).inMilliseconds);
+      expect(updated.activeDurationMs(), 45 * 60 * 1000);
       expect(updated.id, session.id);
       expect(updated.createdAt, session.createdAt);
       expect(updated.updatedAt, 1800000000000);
@@ -118,8 +118,8 @@ void main() {
         pausedTotalMs: const Duration(minutes: 5).inMilliseconds,
         pauseIntervals: [
           PauseInterval(
-            startedAtUtc: oldStart + const Duration(minutes: 10).inMilliseconds,
-            endedAtUtc: oldStart + const Duration(minutes: 15).inMilliseconds,
+            startedAtUtc: oldStart + 10 * 60 * 1000,
+            endedAtUtc: oldStart + 15 * 60 * 1000,
           ),
         ],
       );
@@ -127,7 +127,7 @@ void main() {
       expect(
         () => SessionTimeEdit.applyDuration(
           session: session,
-          durationMs: const Duration(minutes: 10).inMilliseconds,
+          durationMs: 10 * 60 * 1000,
           updatedAtUtc: 1,
         ),
         throwsFormatException,
@@ -149,7 +149,7 @@ void main() {
       expect(
         () => SessionTimeEdit.applyDuration(
           session: _session(unfinished: true),
-          durationMs: const Duration(minutes: 20).inMilliseconds,
+          durationMs: 20 * 60 * 1000,
           updatedAtUtc: 1,
         ),
         throwsStateError,
