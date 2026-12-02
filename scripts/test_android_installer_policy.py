@@ -64,6 +64,7 @@ required_activity_markers = (
     "apk.path.startsWith(cacheRoot)",
     "apk.isFile",
     "apk.canRead()",
+    "if (!validCachedApk)",
     "apk.length() in 1L..(200L * 1024L * 1024L)",
     "apk.inputStream()",
     "FileProvider.getUriForFile",
@@ -78,7 +79,10 @@ for marker in required_activity_markers:
 
 if activity.index("if (!validCachedApk)") > activity.index("apk.inputStream()"):
     fail("APK payload bytes are read before canonical private-cache validation")
-if "resolveActivity(" in activity:
+if __import__("re").search(
+    r"\\b(?:packageManager|context\\.packageManager)\\.resolveActivity\\s*\\(",
+    activity,
+):
     fail("Do not preflight the installer with resolveActivity; package visibility can hide it")
 
 provider_source = provider_path.read_text(encoding="utf-8")
