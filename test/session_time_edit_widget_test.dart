@@ -66,7 +66,7 @@ void main() {
 
     expect(find.textContaining('Edit the exact local start and end times'), findsOneWidget);
   });
-  testWidgets('paused entries keep duration and exact time controls read-only',
+  testWidgets('paused entries allow duration edits but keep exact time controls read-only',
       (tester) async {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     const pauseStartOffset = 20 * 60 * 1000;
@@ -117,7 +117,7 @@ void main() {
     final durationField = tester.widget<TextFormField>(
       find.byKey(const ValueKey('edit-entry-duration')),
     );
-    expect(durationField.enabled, isFalse);
+    expect(durationField.enabled, isTrue);
 
     for (final key in const [
       ValueKey('edit-entry-start-date'),
@@ -131,7 +131,7 @@ void main() {
 
     expect(
       find.textContaining(
-        'Duration and exact time editing are disabled to preserve',
+        'You can adjust its active duration while keeping recorded pauses in place',
       ),
       findsOneWidget,
     );
