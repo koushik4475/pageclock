@@ -79,10 +79,7 @@ for marker in required_activity_markers:
 
 if activity.index("if (!validCachedApk)") > activity.index("apk.inputStream()"):
     fail("APK payload bytes are read before canonical private-cache validation")
-if __import__("re").search(
-    r"\\b(?:packageManager|context\\.packageManager)\\.resolveActivity\\s*\\(",
-    activity,
-):
+if "packageManager.resolveActivity(" in activity:
     fail("Do not preflight the installer with resolveActivity; package visibility can hide it")
 
 provider_source = provider_path.read_text(encoding="utf-8")
