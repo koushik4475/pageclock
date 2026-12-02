@@ -335,5 +335,26 @@ void main() {
       expect(plan.subjectsToImport, isEmpty);
     });
 
+    test('legacy names map to archived subjects imported from the same backup', () {
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [
+          {
+            'id': 'backup-old-research',
+            'name': 'Old Research',
+            'color': '#F97316',
+            'archived': true,
+          },
+        ],
+        existingSubjects: const [],
+        legacySessionSubjectIds: ['Old Research'],
+      );
+
+      expect(plan.subjectIdMap, {
+        'Old Research': 'backup-old-research',
+      });
+      expect(plan.subjectsToImport, hasLength(1));
+      expect(plan.subjectsToImport.single.archived, isTrue);
+    });
+
   });
 }

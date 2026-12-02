@@ -336,7 +336,11 @@ class SessionExportService {
 
       subjectsToImport.add(incoming);
       existingById[incoming.id] = incoming;
-      if (!incoming.archived) activeByName[normalizedName] = incoming;
+      if (!incoming.archived) {
+        activeByName[normalizedName] = incoming;
+      } else {
+        archivedByName.putIfAbsent(normalizedName, () => incoming);
+      }
       subjectIdMap[incoming.id] = incoming.id;
     }
 
