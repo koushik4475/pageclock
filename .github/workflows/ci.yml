@@ -58,6 +58,8 @@ jobs:
 
       - name: Test APK signature verification fails closed
         run: bash scripts/test_apksigner_fail_closed.sh
+      - name: Test native Android APK installer security policy
+        run: python3 scripts/test_android_installer_policy.py
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
