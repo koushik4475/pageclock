@@ -360,6 +360,14 @@ class SessionExportService {
       if (trimmedId.isEmpty || subjectIdMap.containsKey(legacyId)) {
         continue;
       }
+      // Exact local IDs always win, including older opaque IDs that do
+      // not follow the current UUID or prefixed-ID conventions.
+      final exactLocalSubject = existingById[trimmedId];
+      if (exactLocalSubject != null) {
+        subjectIdMap[legacyId] = exactLocalSubject.id;
+        continue;
+      }
+
       final normalizedName = trimmedId.toLowerCase();
       final activeMatch = activeByName[normalizedName];
       final archivedMatch = archivedByName[normalizedName];
