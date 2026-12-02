@@ -379,6 +379,12 @@ class SessionExportService {
         continue;
       }
 
+      // General Focus is the built-in fallback, not a user-managed subject.
+      // Preserve the legacy reference instead of creating a duplicate record.
+      if (normalizedName == 'general focus') {
+        continue;
+      }
+
       // Deterministic IDs make repeated imports and imports on another device
       // converge on the same subject without a database migration.
       final stableId = 'legacy-' +

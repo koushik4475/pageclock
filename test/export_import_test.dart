@@ -385,5 +385,16 @@ void main() {
       expect(plan.subjectIdMap, isEmpty);
     });
 
+    test('General Focus legacy fallback does not create a duplicate subject', () {
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: ['General Focus', ' general focus '],
+      );
+
+      expect(plan.subjectsToImport, isEmpty);
+      expect(plan.subjectIdMap, isEmpty);
+    });
+
   });
 }
