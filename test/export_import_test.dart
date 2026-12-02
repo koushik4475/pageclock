@@ -373,12 +373,17 @@ void main() {
       expect(repeatedPlan.subjectIdMap['new subject'], imported.id);
     });
 
-    test('UUID-shaped unknown references are not mistaken for display names', () {
-      const legacyStableId = '123e4567-e89b-12d3-a456-426614174000';
+    test('UUID and prefixed stable IDs are not mistaken for display names', () {
+      const stableIds = [
+        '123e4567-e89b-12d3-a456-426614174000',
+        'sub-deep-work',
+        'subject-reading',
+        'legacy-previously-imported',
+      ];
       final plan = SessionExportService.planSubjectImport(
         backupSubjects: const [],
         existingSubjects: const [],
-        legacySessionSubjectIds: [legacyStableId],
+        legacySessionSubjectIds: stableIds,
       );
 
       expect(plan.subjectsToImport, isEmpty);

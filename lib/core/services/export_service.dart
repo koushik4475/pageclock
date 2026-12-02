@@ -375,7 +375,12 @@ class SessionExportService {
               (character) => '0123456789abcdef'.contains(character.toLowerCase()),
             ),
           );
-      if (looksLikeUuid || trimmedId.startsWith('legacy-')) {
+      final normalizedId = trimmedId.toLowerCase();
+      final looksLikeStableId = looksLikeUuid ||
+          normalizedId.startsWith('legacy-') ||
+          normalizedId.startsWith('sub-') ||
+          normalizedId.startsWith('subject-');
+      if (looksLikeStableId) {
         continue;
       }
 
