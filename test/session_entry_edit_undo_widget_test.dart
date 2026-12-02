@@ -80,6 +80,10 @@ void main() {
     }
     await tester.enterText(find.byType(TextField).at(0), 'Updated chapter');
     await tester.enterText(find.byType(TextField).at(1), '45');
+    // The exact-time controls make the editor taller on compact test
+    // viewports. Scroll the primary action into view before tapping it.
+    await tester.ensureVisible(find.text('Save Changes'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save Changes'));
     await tester.pumpAndSettle();
 
