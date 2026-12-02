@@ -288,7 +288,6 @@ void main() {
         legacySessionSubjectIds: [
           ' reading ',
           'RESEARCH',
-          'Unknown legacy subject',
         ],
       );
 
@@ -299,7 +298,7 @@ void main() {
       expect(plan.subjectsToImport, isEmpty);
     });
 
-    test('backup subject mappings take precedence over legacy name matching', () {
+    test('explicit backup subject mappings take precedence over legacy name matching', () {
       const local = Subject(
         id: 'subject-legacy-name',
         name: 'A different display name',
@@ -320,19 +319,6 @@ void main() {
 
       expect(plan.subjectIdMap['legacy-id'], 'legacy-id');
       expect(plan.subjectsToImport.single.id, 'legacy-id');
-    });
-
-    test('unknown legacy subject references are preserved without guessed mapping', () {
-      final plan = SessionExportService.planSubjectImport(
-        backupSubjects: const [],
-        existingSubjects: const [
-          Subject(id: 'local-reading', name: 'Reading', color: '#2563EB'),
-        ],
-        legacySessionSubjectIds: ['Unmatched Subject'],
-      );
-
-      expect(plan.subjectIdMap, isEmpty);
-      expect(plan.subjectsToImport, isEmpty);
     });
 
     test('legacy names map to archived subjects imported from the same backup', () {

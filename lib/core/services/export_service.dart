@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'package:crypto/crypto.dart';
 import 'package:csv/csv.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import '../models/reading_session.dart';
 import '../models/subject.dart';
 
@@ -345,15 +345,15 @@ class SessionExportService {
       subjectIdMap[incoming.id] = incoming.id;
     }
 
-    // Early backups stored a subject's display name in ReadingSession.subjectId
-    // and did not include a subject collection. Resolve those references only
-    // when the exact normalized name already exists locally; unknown values are
-    // left untouched rather than silently assigning them to another subject.
+    // Early backups stored a display name in ReadingSession.subjectId and
+    // sometimes omitted the subjects collection entirely. Resolve those
+    // references to local or imported subjects before creating new records.
     for (final legacyId in legacySessionSubjectIds) {
-      if (legacyId.trim().isEmpty || subjectIdMap.containsKey(legacyId)) {
+      final trimmedId = legacyId.trim();
+      if (trimmedId.isEmpty || subjectIdMap.containsKey(legacyId)) {
         continue;
       }
-      final normalizedName = legacyId.trim().toLowerCase();
+      final normalizedName = trimmedId.toLowerCase();
       final matchingSubject =
           activeByName[normalizedName] ?? archivedByName[normalizedName];
       if (matchingSubject != null) {
@@ -361,68 +361,28 @@ class SessionExportService {
         continue;
       }
 
-      // Older versions sometimes stored display names directly in
-      // ReadingSession.subjectId. Give genuinely unmatched names a stable,
-      // deterministic ID so repeated imports on different devices converge.
-      // UUID-shaped IDs and IDs created by this fallback are treated as IDs,
-      // not display names, and are deliberately left untouched.
-      final looksLikeStableId = RegExp(
-        r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
-    }
+      // Unknown UUID-shaped values are stable IDs, not display names. Leave
+      // them unchanged rather than creating subjects named after opaque IDs.
+      final uuidParts = trimmedId.split('-');
+      final looksLikeUuid = uuidParts.length == 5 &&
+          uuidParts[0].length == 8 &&
+          uuidParts[1].length == 4 &&
+          uuidParts[2].length == 4 &&
+          uuidParts[3].length == 4 &&
+          uuidParts[4].length == 12 &&
+          uuidParts.every(
+            (part) => part.split('').every(
+              (character) => '0123456789abcdef'.contains(character.toLowerCase()),
+            ),
+          );
+      if (looksLikeUuid || trimmedId.startsWith('legacy-')) {
+        continue;
+      }
 
-    return SubjectBackupPlan(
-      subjectsToImport: subjectsToImport,
-      subjectIdMap: subjectIdMap,
-    );
-  }
-
-  static String exportToJson(List<ReadingSession> sessions) {
-    final active = sessions.where((s) => s.deletedAt == null).map((s) => s.toMap()).toList();
-    return jsonEncode(active);
-  }
-
-  static List<ReadingSession> importFromJson(String jsonData) {
-    final parsed = parseBackup(jsonData);
-    return parsed.sessions;
-  }
-}
-
-class SubjectBackupPlan {
-  final List<Subject> subjectsToImport;
-  final Map<String, String> subjectIdMap;
-
-  SubjectBackupPlan({
-    required List<Subject> subjectsToImport,
-    required Map<String, String> subjectIdMap,
-  })  : subjectsToImport = List.unmodifiable(subjectsToImport),
-        subjectIdMap = Map.unmodifiable(subjectIdMap);
-}
-
-class BackupParseResult {
-  final int schema;
-  final List<ReadingSession> sessions;
-  final Map<String, dynamic>? settings;
-  final List<Map<String, dynamic>> subjects;
-  final String? errorMessage;
-
-  bool get isValid => errorMessage == null;
-
-  BackupParseResult({
-    required this.schema,
-    required this.sessions,
-    this.settings,
-    this.subjects = const [],
-    this.errorMessage,
-  });
-}
-,
-        caseSensitive: false,
-      ).hasMatch(legacyId.trim()) ||
-          legacyId.trim().startsWith('legacy-');
-      if (looksLikeStableId) continue;
-
-      final stableId =
-          'legacy-${sha256.convert(utf8.encode(normalizedName))}';
+      // Deterministic IDs make repeated imports and imports on another device
+      // converge on the same subject without a database migration.
+      final stableId = 'legacy-' +
+          crypto.sha256.convert(utf8.encode(normalizedName)).toString();
       final existingWithStableId = existingById[stableId];
       if (existingWithStableId != null) {
         if (existingWithStableId.name.trim().toLowerCase() != normalizedName) {
@@ -436,7 +396,7 @@ class BackupParseResult {
 
       final importedLegacySubject = Subject(
         id: stableId,
-        name: legacyId.trim(),
+        name: trimmedId,
         color: '#64748B',
       );
       subjectsToImport.add(importedLegacySubject);
