@@ -336,6 +336,7 @@ void main() {
       );
 
       expect(plan.subjectIdMap, {
+        'backup-old-research': 'backup-old-research',
         'Old Research': 'backup-old-research',
       });
       expect(plan.subjectsToImport, hasLength(1));
