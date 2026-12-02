@@ -279,6 +279,7 @@ class SessionExportService {
   static SubjectBackupPlan planSubjectImport({
     required List<Map<String, dynamic>> backupSubjects,
     required List<Subject> existingSubjects,
+    Iterable<String> legacySessionSubjectIds = const [],
   }) {
     final existingById = <String, Subject>{
       for (final subject in existingSubjects) subject.id: subject,
@@ -287,6 +288,15 @@ class SessionExportService {
       for (final subject in existingSubjects)
         if (!subject.archived) subject.name.trim().toLowerCase(): subject,
     };
+    final archivedByName = <String, Subject>{};
+    for (final subject in existingSubjects) {
+      if (subject.archived) {
+        archivedByName.putIfAbsent(
+          subject.name.trim().toLowerCase(),
+          () => subject,
+        );
+      }
+    }
     final seenIds = <String>{};
     final seenActiveNames = <String>{};
     final subjectsToImport = <Subject>[];
@@ -328,6 +338,22 @@ class SessionExportService {
       existingById[incoming.id] = incoming;
       if (!incoming.archived) activeByName[normalizedName] = incoming;
       subjectIdMap[incoming.id] = incoming.id;
+    }
+
+    // Early backups stored a subject's display name in ReadingSession.subjectId
+    // and did not include a subject collection. Resolve those references only
+    // when the exact normalized name already exists locally; unknown values are
+    // left untouched rather than silently assigning them to another subject.
+    for (final legacyId in legacySessionSubjectIds) {
+      if (legacyId.trim().isEmpty || subjectIdMap.containsKey(legacyId)) {
+        continue;
+      }
+      final normalizedName = legacyId.trim().toLowerCase();
+      final matchingSubject =
+          activeByName[normalizedName] ?? archivedByName[normalizedName];
+      if (matchingSubject != null) {
+        subjectIdMap[legacyId] = matchingSubject.id;
+      }
     }
 
     return SubjectBackupPlan(

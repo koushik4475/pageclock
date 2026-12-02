@@ -269,5 +269,71 @@ void main() {
         throwsA(isA<FormatException>()),
       );
     });
+    test('legacy session subject names map to matching local stable IDs', () {
+      const localReading = Subject(
+        id: 'subject-reading-stable',
+        name: 'Reading',
+        color: '#2563EB',
+      );
+      const archivedResearch = Subject(
+        id: 'subject-research-archived',
+        name: 'Research',
+        color: '#F97316',
+        archived: true,
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: [localReading, archivedResearch],
+        legacySessionSubjectIds: [
+          ' reading ',
+          'RESEARCH',
+          'Unknown legacy subject',
+        ],
+      );
+
+      expect(plan.subjectIdMap, {
+        ' reading ': 'subject-reading-stable',
+        'RESEARCH': 'subject-research-archived',
+      });
+      expect(plan.subjectsToImport, isEmpty);
+    });
+
+    test('backup subject mappings take precedence over legacy name matching', () {
+      const local = Subject(
+        id: 'subject-legacy-name',
+        name: 'A different display name',
+        color: '#16A34A',
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [
+          {
+            'id': 'legacy-id',
+            'name': 'Research',
+            'color': '#2563EB',
+          },
+        ],
+        existingSubjects: [local],
+        legacySessionSubjectIds: ['legacy-id'],
+      );
+
+      expect(plan.subjectIdMap['legacy-id'], 'legacy-id');
+      expect(plan.subjectsToImport.single.id, 'legacy-id');
+    });
+
+    test('unknown legacy subject references are preserved without guessed mapping', () {
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [
+          Subject(id: 'local-reading', name: 'Reading', color: '#2563EB'),
+        ],
+        legacySessionSubjectIds: ['Unmatched Subject'],
+      );
+
+      expect(plan.subjectIdMap, isEmpty);
+      expect(plan.subjectsToImport, isEmpty);
+    });
+
   });
 }
