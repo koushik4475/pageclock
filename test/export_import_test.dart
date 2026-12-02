@@ -421,6 +421,23 @@ void main() {
       expect(repeatedPlan.subjectIdMap['new subject'], imported.id);
     });
 
+    test('preserves exact local opaque IDs before interpreting legacy names', () {
+      const local = Subject(
+        id: 'abc123',
+        name: 'Research',
+        color: '#2563EB',
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [local],
+        legacySessionSubjectIds: ['abc123'],
+      );
+
+      expect(plan.subjectIdMap, {'abc123': 'abc123'});
+      expect(plan.subjectsToImport, isEmpty);
+    });
+
     test('UUID and prefixed stable IDs are not mistaken for display names', () {
       const stableIds = [
         '123e4567-e89b-12d3-a456-426614174000',
