@@ -298,10 +298,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     );
     var durationWasEdited = false;
     var timesWereEdited = false;
-    final canEditExactTimes =
+    final canEditDuration =
         session.endedAtUtc != null &&
         session.pausedTotalMs == 0 &&
         session.pauseIntervals.isEmpty;
+    final canEditExactTimes = canEditDuration;
 
     unawaited(
       showModalBottomSheet<void>(
@@ -462,7 +463,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         ),
                         const SizedBox(height: 12),
                         TextFormField(
-                          key: ValueKey('edit-entry-duration-$durationText'),
+                          key: const ValueKey('edit-entry-duration'),
+                          enabled: canEditDuration,
                           initialValue: durationText,
                           onChanged: (value) {
                             durationText = value;
@@ -482,7 +484,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         Text(
                           canEditExactTimes
                               ? 'Edit the exact local start and end times below, or change duration to keep the original end time.'
-                              : 'This entry contains pause history. Exact time editing is disabled so its recorded pauses remain accurate; duration editing keeps those pauses.',
+                              : session.endedAtUtc == null
+                                  ? 'Stop this session before editing its duration or exact start and end times.'
+                                  : 'This entry contains pause history. Duration and exact time editing are disabled to preserve its recorded pause intervals. You can still change its description and project.',
                           style: Theme.of(sheetContext).textTheme.bodySmall,
                         ),
                         const SizedBox(height: 14),
@@ -603,6 +607,16 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                     updatedAtUtc: now,
                                   );
                                 } else if (durationWasEdited) {
+                                  if (!canEditDuration) {
+                                    ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Duration editing is disabled for sessions with pause history.',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
                                   final minutes =
                                       int.tryParse(durationText.trim());
                                   if (minutes == null ||

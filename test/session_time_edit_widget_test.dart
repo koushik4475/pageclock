@@ -66,4 +66,75 @@ void main() {
 
     expect(find.textContaining('Edit the exact local start and end times'), findsOneWidget);
   });
+  testWidgets('paused entries keep duration and exact time controls read-only',
+      (tester) async {
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    const pauseStartOffset = 20 * 60 * 1000;
+    const pauseDuration = 10 * 60 * 1000;
+    const activeDuration = 80 * 60 * 1000;
+    final start = now - 90 * 60 * 1000;
+    final session = ReadingSession(
+      id: 'paused-exact-time-entry',
+      startedAtUtc: start,
+      endedAtUtc: now,
+      pausedTotalMs: pauseDuration,
+      durationMs: activeDuration,
+      pauseIntervals: [
+        PauseInterval(
+          startedAtUtc: start + pauseStartOffset,
+          endedAtUtc: start + pauseStartOffset + pauseDuration,
+        ),
+      ],
+      tzOffsetMin: DateTime.now().timeZoneOffset.inMinutes,
+      subjectId: 'Reading',
+      note: 'Paused chapter',
+      source: 'manual',
+      createdAt: start,
+      updatedAt: now,
+    );
+    final repository = InMemorySessionRepository([session]);
+    final preferences = await SharedPreferences.getInstance();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          subjectRepositoryProvider.overrideWith(
+            (ref) => InMemorySubjectRepository(),
+          ),
+          sharedPreferencesProvider.overrideWithValue(preferences),
+          sessionRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: TogglTimerScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Entry actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit entry'));
+    await tester.pumpAndSettle();
+
+    final durationField = tester.widget<TextFormField>(
+      find.byKey(const ValueKey('edit-entry-duration')),
+    );
+    expect(durationField.enabled, isFalse);
+
+    for (final key in const [
+      ValueKey('edit-entry-start-date'),
+      ValueKey('edit-entry-start-time'),
+      ValueKey('edit-entry-end-date'),
+      ValueKey('edit-entry-end-time'),
+    ]) {
+      final control = tester.widget<OutlinedButton>(find.byKey(key));
+      expect(control.onPressed, isNull);
+    }
+
+    expect(
+      find.textContaining(
+        'Duration and exact time editing are disabled to preserve',
+      ),
+      findsOneWidget,
+    );
+  });
+
 }
