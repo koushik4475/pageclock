@@ -356,5 +356,48 @@ void main() {
       expect(plan.subjectsToImport.single.archived, isTrue);
     });
 
+    test('unmatched legacy display names create deterministic subjects', () {
+      final firstPlan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: [
+          'New Subject',
+          ' new subject ',
+          'NEW SUBJECT',
+        ],
+      );
+
+      expect(firstPlan.subjectsToImport, hasLength(1));
+      final imported = firstPlan.subjectsToImport.single;
+      expect(imported.name, 'New Subject');
+      expect(imported.color, '#64748B');
+      expect(imported.id, startsWith('legacy-'));
+      expect(firstPlan.subjectIdMap, {
+        'New Subject': imported.id,
+        ' new subject ': imported.id,
+        'NEW SUBJECT': imported.id,
+      });
+
+      final repeatedPlan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: firstPlan.subjectsToImport,
+        legacySessionSubjectIds: ['new subject'],
+      );
+      expect(repeatedPlan.subjectsToImport, isEmpty);
+      expect(repeatedPlan.subjectIdMap['new subject'], imported.id);
+    });
+
+    test('UUID-shaped unknown references are not mistaken for display names', () {
+      const legacyStableId = '123e4567-e89b-12d3-a456-426614174000';
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: [legacyStableId],
+      );
+
+      expect(plan.subjectsToImport, isEmpty);
+      expect(plan.subjectIdMap, isEmpty);
+    });
+
   });
 }

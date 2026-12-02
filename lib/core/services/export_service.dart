@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:csv/csv.dart';
 import '../models/reading_session.dart';
 import '../models/subject.dart';
@@ -357,7 +358,91 @@ class SessionExportService {
           activeByName[normalizedName] ?? archivedByName[normalizedName];
       if (matchingSubject != null) {
         subjectIdMap[legacyId] = matchingSubject.id;
+        continue;
       }
+
+      // Older versions sometimes stored display names directly in
+      // ReadingSession.subjectId. Give genuinely unmatched names a stable,
+      // deterministic ID so repeated imports on different devices converge.
+      // UUID-shaped IDs and IDs created by this fallback are treated as IDs,
+      // not display names, and are deliberately left untouched.
+      final looksLikeStableId = RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
+    }
+
+    return SubjectBackupPlan(
+      subjectsToImport: subjectsToImport,
+      subjectIdMap: subjectIdMap,
+    );
+  }
+
+  static String exportToJson(List<ReadingSession> sessions) {
+    final active = sessions.where((s) => s.deletedAt == null).map((s) => s.toMap()).toList();
+    return jsonEncode(active);
+  }
+
+  static List<ReadingSession> importFromJson(String jsonData) {
+    final parsed = parseBackup(jsonData);
+    return parsed.sessions;
+  }
+}
+
+class SubjectBackupPlan {
+  final List<Subject> subjectsToImport;
+  final Map<String, String> subjectIdMap;
+
+  SubjectBackupPlan({
+    required List<Subject> subjectsToImport,
+    required Map<String, String> subjectIdMap,
+  })  : subjectsToImport = List.unmodifiable(subjectsToImport),
+        subjectIdMap = Map.unmodifiable(subjectIdMap);
+}
+
+class BackupParseResult {
+  final int schema;
+  final List<ReadingSession> sessions;
+  final Map<String, dynamic>? settings;
+  final List<Map<String, dynamic>> subjects;
+  final String? errorMessage;
+
+  bool get isValid => errorMessage == null;
+
+  BackupParseResult({
+    required this.schema,
+    required this.sessions,
+    this.settings,
+    this.subjects = const [],
+    this.errorMessage,
+  });
+}
+,
+        caseSensitive: false,
+      ).hasMatch(legacyId.trim()) ||
+          legacyId.trim().startsWith('legacy-');
+      if (looksLikeStableId) continue;
+
+      final stableId =
+          'legacy-${sha256.convert(utf8.encode(normalizedName))}';
+      final existingWithStableId = existingById[stableId];
+      if (existingWithStableId != null) {
+        if (existingWithStableId.name.trim().toLowerCase() != normalizedName) {
+          throw FormatException(
+            'Generated legacy subject ID collides with a different local subject.',
+          );
+        }
+        subjectIdMap[legacyId] = existingWithStableId.id;
+        continue;
+      }
+
+      final importedLegacySubject = Subject(
+        id: stableId,
+        name: legacyId.trim(),
+        color: '#64748B',
+      );
+      subjectsToImport.add(importedLegacySubject);
+      existingById[stableId] = importedLegacySubject;
+      activeByName[normalizedName] = importedLegacySubject;
+      subjectIdMap[legacyId] = stableId;
     }
 
     return SubjectBackupPlan(
