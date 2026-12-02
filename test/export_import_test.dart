@@ -343,6 +343,53 @@ void main() {
       expect(plan.subjectsToImport.single.archived, isTrue);
     });
 
+    test('rejects a legacy name shared by active and archived subjects', () {
+      const active = Subject(
+        id: 'subject-reading-active',
+        name: 'Reading',
+        color: '#2563EB',
+      );
+      const archived = Subject(
+        id: 'subject-reading-archived',
+        name: 'Reading',
+        color: '#F97316',
+        archived: true,
+      );
+
+      expect(
+        () => SessionExportService.planSubjectImport(
+          backupSubjects: const [],
+          existingSubjects: const [active, archived],
+          legacySessionSubjectIds: ['Reading'],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('rejects a legacy name shared by multiple archived subjects', () {
+      const first = Subject(
+        id: 'subject-research-old',
+        name: 'Research',
+        color: '#2563EB',
+        archived: true,
+      );
+      const second = Subject(
+        id: 'subject-research-older',
+        name: 'Research',
+        color: '#F97316',
+        archived: true,
+      );
+
+      expect(
+        () => SessionExportService.planSubjectImport(
+          backupSubjects: const [],
+          existingSubjects: const [first, second],
+          legacySessionSubjectIds: ['Research'],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
     test('unmatched legacy display names create deterministic subjects', () {
       final firstPlan = SessionExportService.planSubjectImport(
         backupSubjects: const [],
