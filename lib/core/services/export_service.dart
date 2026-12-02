@@ -290,13 +290,20 @@ class SessionExportService {
         if (!subject.archived) subject.name.trim().toLowerCase(): subject,
     };
     final archivedByName = <String, Subject>{};
-    for (final subject in existingSubjects) {
-      if (subject.archived) {
-        archivedByName.putIfAbsent(
-          subject.name.trim().toLowerCase(),
-          () => subject,
-        );
+    final ambiguousArchivedNames = <String>{};
+
+    void rememberArchived(Subject subject) {
+      final normalizedName = subject.name.trim().toLowerCase();
+      final previous = archivedByName[normalizedName];
+      if (previous != null && previous.id != subject.id) {
+        ambiguousArchivedNames.add(normalizedName);
+      } else {
+        archivedByName[normalizedName] = subject;
       }
+    }
+
+    for (final subject in existingSubjects) {
+      if (subject.archived) rememberArchived(subject);
     }
     final seenIds = <String>{};
     final seenActiveNames = <String>{};
@@ -340,7 +347,7 @@ class SessionExportService {
       if (!incoming.archived) {
         activeByName[normalizedName] = incoming;
       } else {
-        archivedByName.putIfAbsent(normalizedName, () => incoming);
+        rememberArchived(incoming);
       }
       subjectIdMap[incoming.id] = incoming.id;
     }
@@ -354,8 +361,16 @@ class SessionExportService {
         continue;
       }
       final normalizedName = trimmedId.toLowerCase();
-      final matchingSubject =
-          activeByName[normalizedName] ?? archivedByName[normalizedName];
+      final activeMatch = activeByName[normalizedName];
+      final archivedMatch = archivedByName[normalizedName];
+      if (ambiguousArchivedNames.contains(normalizedName) ||
+          (activeMatch != null && archivedMatch != null)) {
+        throw FormatException(
+          'Legacy subject name "$trimmedId" matches multiple active or archived subjects. '
+          'Resolve the duplicate subject names before importing this backup.',
+        );
+      }
+      final matchingSubject = activeMatch ?? archivedMatch;
       if (matchingSubject != null) {
         subjectIdMap[legacyId] = matchingSubject.id;
         continue;
