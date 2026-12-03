@@ -66,8 +66,40 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Edit Time Entry'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).at(0), 'Updated chapter');
-    await tester.enterText(find.byType(TextField).at(1), '45');
+
+    // Exact timestamp edits are disabled for paused sessions so the existing
+    // pause intervals remain aligned with their original UTC timestamps.
+    for (final key in const [
+      ValueKey('edit-entry-start-date'),
+      ValueKey('edit-entry-start-time'),
+      ValueKey('edit-entry-end-date'),
+      ValueKey('edit-entry-end-time'),
+    ]) {
+      final control = tester.widget<OutlinedButton>(find.byKey(key));
+      expect(control.onPressed, isNull);
+    }
+    final durationField = tester.widget<TextFormField>(
+      find.byKey(const ValueKey('edit-entry-duration')),
+    );
+    expect(durationField.enabled, isTrue);
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const ValueKey('edit-entry-description')),
+        matching: find.byType(TextField),
+      ),
+      'Updated chapter',
+    );
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const ValueKey('edit-entry-duration')),
+        matching: find.byType(TextField),
+      ),
+      '45',
+    );
+    // The exact-time controls make the editor taller on compact test
+    // viewports. Scroll the primary action into view before tapping it.
+    await tester.ensureVisible(find.text('Save Changes'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save Changes'));
     await tester.pumpAndSettle();
 

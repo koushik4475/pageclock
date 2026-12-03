@@ -14,6 +14,7 @@ import '../../core/repository/subject_repository.dart';
 import '../../core/settings/app_settings.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/completion_sound_service.dart';
+import '../../core/services/session_time_edit.dart';
 import '../../core/theme/theme_provider.dart';
 import '../../main.dart';
 import '../../stats/stats_engine.dart';
@@ -290,173 +291,414 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       session.subjectName,
     }.toList();
     var selectedProject = session.subjectName;
+    var editedStartLocal =
+        DateTime.fromMillisecondsSinceEpoch(session.startedAtUtc);
+    var editedEndLocal = DateTime.fromMillisecondsSinceEpoch(
+      session.endedAtUtc ?? session.startedAtUtc,
+    );
+    var durationWasEdited = false;
+    var timesWereEdited = false;
+    final canEditDuration = session.endedAtUtc != null;
+    final canEditExactTimes =
+        canEditDuration &&
+        session.pausedTotalMs == 0 &&
+        session.pauseIntervals.isEmpty;
 
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => SafeArea(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              20,
-              20,
-              MediaQuery.of(sheetContext).viewInsets.bottom + 24,
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 520),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Theme.of(context).colorScheme.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (sheetContext) => StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            Future<void> pickDate(bool isStart) async {
+              final current = isStart ? editedStartLocal : editedEndLocal;
+              final picked = await showDatePicker(
+                context: sheetContext,
+                initialDate: current,
+                firstDate: DateTime(2000),
+                lastDate: DateTime(2100),
+                helpText: isStart ? 'Select start date' : 'Select end date',
+              );
+              if (picked == null || !sheetContext.mounted) return;
+              setSheetState(() {
+                final updated = DateTime(
+                  picked.year,
+                  picked.month,
+                  picked.day,
+                  current.hour,
+                  current.minute,
+                  current.second,
+                  current.millisecond,
+                );
+                if (isStart) {
+                  editedStartLocal = updated;
+                } else {
+                  editedEndLocal = updated;
+                }
+                timesWereEdited = true;
+                durationWasEdited = false;
+                final activeMs =
+                    editedEndLocal.difference(editedStartLocal).inMilliseconds;
+                durationText =
+                    (activeMs / 60000).round().clamp(0, 1440).toString();
+              });
+            }
+
+            Future<void> pickTime(bool isStart) async {
+              final current = isStart ? editedStartLocal : editedEndLocal;
+              final picked = await showTimePicker(
+                context: sheetContext,
+                initialTime: TimeOfDay.fromDateTime(current),
+                helpText: isStart ? 'Select start time' : 'Select end time',
+              );
+              if (picked == null || !sheetContext.mounted) return;
+              setSheetState(() {
+                final updated = DateTime(
+                  current.year,
+                  current.month,
+                  current.day,
+                  picked.hour,
+                  picked.minute,
+                );
+                if (isStart) {
+                  editedStartLocal = updated;
+                } else {
+                  editedEndLocal = updated;
+                }
+                timesWereEdited = true;
+                durationWasEdited = false;
+                final activeMs =
+                    editedEndLocal.difference(editedStartLocal).inMilliseconds;
+                durationText =
+                    (activeMs / 60000).round().clamp(0, 1440).toString();
+              });
+            }
+
+            final localizations = MaterialLocalizations.of(sheetContext);
+            Widget timeControl({
+              required Key key,
+              required String label,
+              required String value,
+              required VoidCallback? onPressed,
+            }) {
+              return OutlinedButton(
+                key: key,
+                onPressed: onPressed,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 10,
+                  ),
+                  alignment: Alignment.centerLeft,
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        label,
+                        style: Theme.of(sheetContext).textTheme.labelSmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(sheetContext).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  MediaQuery.of(sheetContext).viewInsets.bottom + 24,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Expanded(
-                          child: Text(
-                            'Edit Time Entry',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Edit Time Entry',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                             ),
+                            IconButton(
+                              tooltip: 'Close editor',
+                              onPressed: () => Navigator.pop(sheetContext),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const ValueKey('edit-entry-description'),
+                          initialValue: description,
+                          onChanged: (value) => description = value,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: const InputDecoration(
+                            labelText: 'Description',
+                            border: OutlineInputBorder(),
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Close editor',
-                          onPressed: () => Navigator.pop(sheetContext),
-                          icon: const Icon(Icons.close_rounded),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const ValueKey('edit-entry-duration'),
+                          enabled: canEditDuration,
+                          initialValue: durationText,
+                          onChanged: (value) {
+                            durationText = value;
+                            durationWasEdited = true;
+                            timesWereEdited = false;
+                          },
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Duration (minutes)',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          canEditExactTimes
+                              ? 'Edit the exact local start and end times below, or change duration to keep the original end time.'
+                              : session.endedAtUtc == null
+                                  ? 'Stop this session before editing its duration or exact start and end times.'
+                                  : 'This entry contains pause history. You can adjust its active duration while keeping recorded pauses in place. Exact start and end time editing is disabled.',
+                          style: Theme.of(sheetContext).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'START',
+                          style: Theme.of(sheetContext).textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1,
+                              ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: timeControl(
+                                key: const ValueKey('edit-entry-start-date'),
+                                label: 'Date',
+                                value: localizations.formatMediumDate(
+                                  editedStartLocal,
+                                ),
+                                onPressed: canEditExactTimes
+                                    ? () => pickDate(true)
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: timeControl(
+                                key: const ValueKey('edit-entry-start-time'),
+                                label: 'Time',
+                                value: localizations.formatTimeOfDay(
+                                  TimeOfDay.fromDateTime(editedStartLocal),
+                                ),
+                                onPressed: canEditExactTimes
+                                    ? () => pickTime(true)
+                                    : null,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'END',
+                          style: Theme.of(sheetContext).textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1,
+                              ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: timeControl(
+                                key: const ValueKey('edit-entry-end-date'),
+                                label: 'Date',
+                                value: localizations.formatMediumDate(
+                                  editedEndLocal,
+                                ),
+                                onPressed: canEditExactTimes
+                                    ? () => pickDate(false)
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: timeControl(
+                                key: const ValueKey('edit-entry-end-time'),
+                                label: 'Time',
+                                value: localizations.formatTimeOfDay(
+                                  TimeOfDay.fromDateTime(editedEndLocal),
+                                ),
+                                onPressed: canEditExactTimes
+                                    ? () => pickTime(false)
+                                    : null,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'PROJECT',
+                          style: Theme.of(sheetContext).textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1,
+                              ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: projects.map((project) {
+                            final selected = selectedProject == project;
+                            return ChoiceChip(
+                              label: Text(project),
+                              selected: selected,
+                              onSelected: (_) =>
+                                  setSheetState(() => selectedProject = project),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: FilledButton(
+                            onPressed: () async {
+                              final now =
+                                  DateTime.now().toUtc().millisecondsSinceEpoch;
+                              final descriptionText = description.trim();
+                              ReadingSession updated;
+
+                              try {
+                                if (timesWereEdited) {
+                                  updated = SessionTimeEdit.apply(
+                                    session: session,
+                                    startLocal: editedStartLocal,
+                                    endLocal: editedEndLocal,
+                                    updatedAtUtc: now,
+                                  );
+                                } else if (durationWasEdited) {
+                                  if (!canEditDuration) {
+                                    ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Stop this session before editing its duration.',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  final minutes =
+                                      int.tryParse(durationText.trim());
+                                  if (minutes == null) {
+                                    ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Enter a duration between 1 minute and 24 hours.',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  updated = SessionTimeEdit.applyDuration(
+                                    session: session,
+                                    durationMs: minutes * 60000,
+                                    updatedAtUtc: now,
+                                  );
+                                } else {
+                                  updated = session.copyWith(updatedAt: now);
+                                }
+                              } on FormatException catch (error) {
+                                ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                  SnackBar(content: Text(error.message.toString())),
+                                );
+                                return;
+                              } on StateError catch (error) {
+                                ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                  SnackBar(content: Text(error.message)),
+                                );
+                                return;
+                              }
+
+                              updated = updated.copyWith(
+                                subjectId: selectedProject,
+                                note: descriptionText,
+                                clearNote: descriptionText.isEmpty,
+                              );
+
+                              // Dismiss the keyboard before the bottom sheet removes
+                              // its editable fields; this avoids a pending caret callback
+                              // targeting a detached RenderEditable during route teardown.
+                              FocusScope.of(sheetContext).unfocus();
+                              await WidgetsBinding.instance.endOfFrame;
+
+                              try {
+                                await ref
+                                    .read(sessionRepositoryProvider)
+                                    .updateSession(updated);
+                                if (sheetContext.mounted) {
+                                  Navigator.pop(sheetContext);
+                                }
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Time entry updated.'),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              } catch (_) {
+                                if (sheetContext.mounted) {
+                                  ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Could not save this entry. Please try again.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                            child: const Text('Save Changes'),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      initialValue: description,
-                      onChanged: (value) => description = value,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(
-                        labelText: 'Description',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      initialValue: durationText,
-                      onChanged: (value) => durationText = value,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                        labelText: 'Duration (minutes)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'The original end time is kept. The start time is adjusted to match the new duration.',
-                      style: Theme.of(sheetContext).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'PROJECT',
-                      style: Theme.of(sheetContext).textTheme.labelSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1,
-                          ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: projects.map((project) {
-                        final selected = selectedProject == project;
-                        return ChoiceChip(
-                          label: Text(project),
-                          selected: selected,
-                          onSelected: (_) =>
-                              setSheetState(() => selectedProject = project),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: () async {
-                          final minutes =
-                              int.tryParse(durationText.trim());
-                          if (minutes == null || minutes <= 0 || minutes > 1440) {
-                            ScaffoldMessenger.of(sheetContext).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Enter a duration between 1 minute and 24 hours.',
-                                ),
-                              ),
-                            );
-                            return;
-                          }
-
-                          // Dismiss the keyboard before the bottom sheet removes
-                          // its editable fields; this avoids a pending caret callback
-                          // targeting a detached RenderEditable during route teardown.
-                          FocusScope.of(sheetContext).unfocus();
-                          // Let any scheduled EditableText caret/scroll work
-                          // finish while the editor is still attached.
-                          await WidgetsBinding.instance.endOfFrame;
-                          final now =
-                              DateTime.now().toUtc().millisecondsSinceEpoch;
-                          final durationMs = minutes * 60000;
-                          final descriptionText = description.trim();
-                          final updated = session.copyWith(
-                            subjectId: selectedProject,
-                            note: descriptionText,
-                            clearNote: descriptionText.isEmpty,
-                            durationMs: durationMs,
-                            startedAtUtc:
-                                session.endedAtUtc! -
-                                session.pausedTotalMs -
-                                durationMs,
-                            updatedAt: now,
-                          );
-
-                          try {
-                            await ref
-                                .read(sessionRepositoryProvider)
-                                .updateSession(updated);
-                            if (sheetContext.mounted) {
-                              Navigator.pop(sheetContext);
-                            }
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Time entry updated.'),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                            }
-                          } catch (_) {
-                            if (sheetContext.mounted) {
-                              ScaffoldMessenger.of(sheetContext).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Could not save this entry. Please try again.',
-                                  ),
-                                ),
-                              );
-                            }
-                          }
-                        },
-                        child: const Text('Save Changes'),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
