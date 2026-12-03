@@ -90,13 +90,13 @@ begin
  where user_a=least(me,other) and user_b=greatest(me,other) and requester=other and status='pending';
  if not found then raise exception 'No incoming friend request'; end if;
 end $$;
-create function public.friend_remove(other uuid) returns void language plpgsql security definer set search_path='' as $
+create function public.friend_remove(other uuid) returns void language plpgsql security definer set search_path='' as $$
 declare me uuid:=auth.uid();
 begin
  if me is null or other is null or me=other then raise insufficient_privilege; end if;
  delete from public.friend_links where user_a=least(me,other) and user_b=greatest(me,other)
  and status='accepted';
-end $;
+end $$;
 create function public.friend_heartbeat(visible boolean default true) returns void language plpgsql security definer set search_path='' as $$
 begin
  if auth.uid() is null then raise insufficient_privilege; end if;
