@@ -38,22 +38,22 @@ PageClock is an offline-first reading focus tracker built with Flutter, Riverpod
 PageClock features a built-in automated in-app update mechanism powered by GitHub Releases.
 
 1. **Automatic Discovery**:
-   - On application startup (or periodically every 6 hours), PageClock queries `api.github.com/repos/koushik4475/pageclock/releases/latest`.
+   - PageClock queries `api.github.com/repos/koushik4475/pageclock/releases/latest` on startup when an update check is requested. Successful results are cached for up to **five minutes**; an explicit user-initiated check can force a fresh request.
    - Update checks are non-intrusive and never interrupt an active reading session.
 2. **Integrity & Security**:
    - Downloads the APK directly from GitHub Releases with live percentage and progress.
    - Computes SHA-256 hash using streaming cryptography and validates it against the published `.sha256` asset before opening the installer.
    - Rejects tampered or truncated downloads automatically.
 3. **Android Package Installer**:
-   - Uses Android `FileProvider` (`androidx.core.content.FileProvider`) and `REQUEST_INSTALL_PACKAGES` to launch the native system installer.
+   - Uses the non-exported `PageClockFileProvider` subclass of AndroidX `FileProvider` and `REQUEST_INSTALL_PACKAGES` to hand the checksum-verified APK to Android's system Package Installer with temporary read access.
 
 ---
 
-## 🚨 MANDATORY: Android release delivery is part of every merge
+## 🚨 MANDATORY: Android release delivery is required before calling a merge shipped
 
-**STRICT PROJECT RULE — NO EXCEPTIONS:** A feature is not complete when its code is merely committed, merged, or CI-tested. Every successful push/merge to `main` must automatically produce a production-signed Android APK, publish the matching SHA-256 checksum and stable GitHub Release, and verify that the release is visible through the in-app updater's `/releases/latest` endpoint.
+**STRICT PROJECT RULE — NO EXCEPTIONS:** A merge to `main` is not, by itself, an Android release. Every merge must pass the repository's required validation, but ordinary pushes to `main` must never access production signing secrets or publish an APK. A merged Android change is not shipped to installed users until a separate version-tag push, created from the exact validated current `main` HEAD, runs the protected production workflow and publishes a production-signed APK, matching SHA-256 sidecar, and stable GitHub Release. The in-app updater's `/releases/latest` endpoint must return that exact release.
 
-The release workflow is fail-closed: full validation must pass first; the existing production signing identity is mandatory; APK and checksum must match; and the latest-release API must return the exact new tag and both assets. Missing secrets, failed checks, stale/duplicate versions, missing assets, or API verification failures must fail the workflow. **Debug/unsigned APKs and throwaway signing keys are strictly forbidden as production-update fallbacks.**
+The release workflow is fail-closed: full validation must pass first; the existing production signing identity is mandatory; APK and checksum must match; and the latest-release API must return the exact new tag and both assets. Missing secrets, failed checks, stale/duplicate versions, missing assets, or API verification failures must fail the workflow. **Debug/unsigned APKs and throwaway signing keys are strictly forbidden as production-update fallbacks.** The tag-only workflow is the sole production signing and publishing path.
 
 Do not mark Android work as shipped until the release is published and updater-visible. Report whether a real-device installation/update was tested; never claim device verification without evidence. The binding rules are in [AGENTS.md](AGENTS.md) and [the mandatory Android release policy](docs/ANDROID_RELEASE_POLICY.md).
 
