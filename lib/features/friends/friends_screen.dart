@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'friends_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Friends are opt-in. Search is exact-code only; no public account directory.
@@ -21,12 +23,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
   bool showOnline = true;
   String? error;
   Timer? heartbeat;
+  bool loading = false;
+  String? activeFriend;
 
   @override
   void initState() {
     super.initState();
     _load();
-    heartbeat = Timer.periodic(const Duration(seconds: 45), (_) => _pulse());
+    heartbeat = Timer.periodic(const Duration(seconds: 45), (_) => _load());
   }
 
   Future<void> _pulse() async {
@@ -39,6 +43,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
       if (mounted) setState(() { busy = false; error = 'Sign in to use Friends.'; });
       return;
     }
+    if (loading) return;
+    loading = true;
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
       showOnline = me['show_online'] == true;
@@ -55,10 +61,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
           people[p['user_id'] as String] = p;
         }
       }
-      if (mounted) setState(() { self = me; links = relations; profiles = people; busy = false; error = null; });
+      if (mounted) setState(() { self = me; links = relations; profiles = people; if (!otherIds.contains(activeFriend)) activeFriend = null; busy = false; error = null; });
     } catch (e) {
       if (mounted) setState(() { busy = false; error = 'Friends could not load. Check your connection and retry.'; });
-    }
+    } finally { loading = false; }
   }
 
   Future<void> _find() async {
@@ -116,11 +122,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Widget build(BuildContext context) {
     final myId = self?['user_id'] as String?;
     return Scaffold(
-      appBar: AppBar(title: const Text('Friends'), actions: [
+      appBar: AppBar(title: const Text('Friends & chat'), actions: [
         IconButton(onPressed: () { setState(() => busy = true); _load(); }, icon: const Icon(Icons.refresh),tooltip:'Refresh'),
       ]),
       body: busy ? const Center(child:CircularProgressIndicator()) :
-        ListView(padding:const EdgeInsets.all(16),children:[
+        FriendsWorkspace(onClose:()=>setState(()=>activeFriend=null),
+        conversation:activeFriend == null ? null : FriendChatScreen(key:ValueKey(activeFriend),
+          friendId:activeFriend!,name:profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
+          onClose:()=>setState(()=>activeFriend=null)),
+        directory:ListView(padding:const EdgeInsets.all(16),children:[
           if (error != null) Padding(padding:const EdgeInsets.only(bottom:12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
           if (self != null) Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             const Text('Your Friend ID',style:TextStyle(fontWeight:FontWeight.bold)),
@@ -152,7 +162,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
             trailing:FilledButton(onPressed:_request,child:const Text('Add friend')),
           ),
           const SizedBox(height:22),
-          Text('Friend requests',style:Theme.of(context).textTheme.titleLarge),
+          if (links.any((r)=>r['status']=='pending')) Text('Friend requests',style:Theme.of(context).textTheme.titleLarge),
           ...links.where((r)=>r['status']=='pending').map((r){
             final incoming = r['requester'] != myId;
             final other = r['user_a']==myId ? r['user_b'] as String : r['user_a'] as String;
@@ -160,9 +170,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
               leading:const Icon(Icons.person_add_outlined),
               title:Text(incoming ? 'Incoming request' : 'Request sent'),
               subtitle:Text(incoming ? 'A PageClock reader wants to connect.' : 'Waiting for approval'),
-              trailing:incoming ? Wrap(spacing:4,children:[
-                TextButton(onPressed:()=>_respond(other,false),child:const Text('Decline')),
-                FilledButton(onPressed:()=>_respond(other,true),child:const Text('Accept')),
+              trailing:incoming ? Wrap(spacing:2,children:[
+                IconButton(tooltip:'Decline',onPressed:()=>_respond(other,false),icon:const Icon(Icons.close)),
+                IconButton(tooltip:'Accept',onPressed:()=>_respond(other,true),icon:const Icon(Icons.check)),
               ]) : null,
             );
           }),
@@ -175,26 +185,75 @@ class _FriendsScreenState extends State<FriendsScreen> {
             final last = DateTime.tryParse(p?['last_seen_at'] as String? ?? '');
             final online = p?['show_online']==true && last!=null && DateTime.now().difference(last.toUtc()) < const Duration(seconds:100);
             return ListTile(
-              leading:Icon(Icons.circle,color:online?Colors.green:Colors.grey,size:16),
+              leading:IconButton(tooltip:'View profile',icon:const Icon(Icons.account_circle_outlined),
+                onPressed:()=>openFriendProfile(context,other)),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
               trailing:IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
-              onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>FriendChatScreen(friendId:other,name:p?['display_name'] as String? ?? 'Friend'))),
+              selected:activeFriend==other,
+              selectedTileColor:Theme.of(context).colorScheme.secondaryContainer,
+              shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),
+              onTap:()=>setState(()=>activeFriend=other),
             );
           }),
-        ]),
+        ])),
     );
   }
 }
 
+String friendThreadId(String a, String b) =>
+    a.compareTo(b) < 0 ? '${a}_$b' : '${b}_$a';
+
+void openFriendProfile(BuildContext context, String friendId) {
+  final profile = Supabase.instance.client.from('friend_profiles')
+      .select('display_name,friend_code,show_online,last_seen_at')
+      .eq('user_id', friendId).maybeSingle();
+  showDialog<void>(context: context, builder: (context) => AlertDialog(
+    title: const Text('Friend profile'),
+    content: FutureBuilder<Map<String,dynamic>?>(future: profile, builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const LinearProgressIndicator();
+      }
+      final row = snapshot.data;
+      if (row == null) return Text(snapshot.hasError
+          ? 'Could not load the profile. Reopen it to retry.'
+          : 'This profile is no longer available.');
+      final seen = DateTime.tryParse(row['last_seen_at'] as String? ?? '');
+      final online = row['show_online'] == true && seen != null &&
+          DateTime.now().difference(seen).inSeconds < 100;
+      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(row['display_name'] as String, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          const Text('Friend ID'),
+          SelectableText(row['friend_code'] as String),
+          const SizedBox(height: 12),
+          Text(online ? 'Online' : 'Offline or hidden'),
+        ]);
+    }),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Close'))],
+  ));
+}
+
 class FriendChatScreen extends StatefulWidget {
-  const FriendChatScreen({super.key,required this.friendId,required this.name});
+  const FriendChatScreen({super.key,required this.friendId,required this.name,this.onClose});
+  final VoidCallback? onClose;
   final String friendId,name;
   @override State<FriendChatScreen> createState()=>_FriendChatScreenState();
 }
 class _FriendChatScreenState extends State<FriendChatScreen> {
   final input=TextEditingController();
   bool sending=false;
+  String? pendingBody, pendingId;
+  Stream<List<Map<String,dynamic>>>? messagesStream;
+  @override void initState() { super.initState(); connect(); }
+  void connect() {
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (me == null) return;
+    messagesStream = Supabase.instance.client.from('friend_chat_messages')
+        .stream(primaryKey:['id']).eq('thread_id', friendThreadId(me,widget.friendId))
+        .order('created_at',ascending:false).limit(200);
+  }
   @override void dispose(){input.dispose();super.dispose();}
   Future<void> send() async {
     final body=input.text.trim();
@@ -202,28 +261,42 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
     if(body.isEmpty || body.length>2000 || me==null || sending)return;
     setState(()=>sending=true);
     try {
-      await Supabase.instance.client.from('friend_chat_messages').insert({'sender':me,'recipient':widget.friendId,'body':body});
-      input.clear();
+      if (pendingBody != body || pendingId == null) {
+        pendingBody = body;
+        pendingId = const Uuid().v4();
+      }
+      await Supabase.instance.client.from('friend_chat_messages').upsert(
+        {'id':pendingId,'sender':me,'recipient':widget.friendId,'body':body},
+        onConflict:'id',ignoreDuplicates:true);
+      if (!mounted) return;
+      if (input.text.trim() == body) input.clear();
+      pendingBody = pendingId = null;
     } catch (_) {
       if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Message could not be sent.')));
     } finally {if(mounted)setState(()=>sending=false);}
   }
   @override Widget build(BuildContext context) {
     final me=Supabase.instance.client.auth.currentUser?.id;
-    return Scaffold(appBar:AppBar(title:Text(widget.name)),body:Column(children:[
+    return Scaffold(appBar:AppBar(automaticallyImplyLeading:false, leading:widget.onClose==null?null:IconButton(tooltip:'Close conversation',onPressed:widget.onClose,icon:const Icon(Icons.arrow_back)),title:TextButton(onPressed:()=>openFriendProfile(context,widget.friendId),
+      child:Text(widget.name)),actions:[IconButton(tooltip:'View profile',onPressed:()=>openFriendProfile(context,widget.friendId),icon:const Icon(Icons.account_circle_outlined))]),body:Column(children:[
       Expanded(child:me==null?const Center(child:Text('Sign in to chat')):StreamBuilder<List<Map<String,dynamic>>>(
-        stream:Supabase.instance.client.from('friend_chat_messages').stream(primaryKey:['id']).order('created_at').limit(200),
+        stream:messagesStream,
         builder:(context,snapshot){
-          if(snapshot.hasError)return const Center(child:Text('Chat unavailable. Check your connection.'));
+          if(snapshot.hasError)return Center(child:TextButton(onPressed:()=>setState(connect),child:const Text('Chat unavailable · Retry')));
           if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
           final messages=snapshot.data!.where((m)=>
             (m['sender']==me && m['recipient']==widget.friendId) ||
             (m['sender']==widget.friendId && m['recipient']==me)).toList();
           if(messages.isEmpty)return const Center(child:Text('Say hello to your friend!'));
-          return ListView.builder(padding:const EdgeInsets.all(12),itemCount:messages.length,itemBuilder:(context,i){
+          return ListView.builder(reverse:true,padding:const EdgeInsets.all(12),itemCount:messages.length,itemBuilder:(context,i){
             final m=messages[i],mine=m['sender']==me;
             return Align(alignment:mine?Alignment.centerRight:Alignment.centerLeft,
-              child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Text(m['body'] as String))));
+              child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),
+                child:Card(elevation:0,color:mine?Theme.of(context).colorScheme.primaryContainer:
+                  Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child:Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:10),
+                    child:SelectableText(m['body'] as String,style:TextStyle(color:mine?
+                      Theme.of(context).colorScheme.onPrimaryContainer:Theme.of(context).colorScheme.onSurface))))));
           });
         },
       )),
