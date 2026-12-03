@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'friends_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
@@ -23,6 +24,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   String? error;
   Timer? heartbeat;
   bool loading = false;
+  String? activeFriend;
 
   @override
   void initState() {
@@ -59,7 +61,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
           people[p['user_id'] as String] = p;
         }
       }
-      if (mounted) setState(() { self = me; links = relations; profiles = people; busy = false; error = null; });
+      if (mounted) setState(() { self = me; links = relations; profiles = people; if (!otherIds.contains(activeFriend)) activeFriend = null; busy = false; error = null; });
     } catch (e) {
       if (mounted) setState(() { busy = false; error = 'Friends could not load. Check your connection and retry.'; });
     } finally { loading = false; }
@@ -120,11 +122,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Widget build(BuildContext context) {
     final myId = self?['user_id'] as String?;
     return Scaffold(
-      appBar: AppBar(title: const Text('Friends'), actions: [
+      appBar: AppBar(title: const Text('Friends & chat'), actions: [
         IconButton(onPressed: () { setState(() => busy = true); _load(); }, icon: const Icon(Icons.refresh),tooltip:'Refresh'),
       ]),
       body: busy ? const Center(child:CircularProgressIndicator()) :
-        ListView(padding:const EdgeInsets.all(16),children:[
+        FriendsWorkspace(onClose:()=>setState(()=>activeFriend=null),
+        conversation:activeFriend == null ? null : FriendChatScreen(key:ValueKey(activeFriend),
+          friendId:activeFriend!,name:profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
+          onClose:()=>setState(()=>activeFriend=null)),
+        directory:ListView(padding:const EdgeInsets.all(16),children:[
           if (error != null) Padding(padding:const EdgeInsets.only(bottom:12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
           if (self != null) Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             const Text('Your Friend ID',style:TextStyle(fontWeight:FontWeight.bold)),
@@ -156,7 +162,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
             trailing:FilledButton(onPressed:_request,child:const Text('Add friend')),
           ),
           const SizedBox(height:22),
-          Text('Friend requests',style:Theme.of(context).textTheme.titleLarge),
+          if (links.any((r)=>r['status']=='pending')) Text('Friend requests',style:Theme.of(context).textTheme.titleLarge),
           ...links.where((r)=>r['status']=='pending').map((r){
             final incoming = r['requester'] != myId;
             final other = r['user_a']==myId ? r['user_b'] as String : r['user_a'] as String;
@@ -164,9 +170,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
               leading:const Icon(Icons.person_add_outlined),
               title:Text(incoming ? 'Incoming request' : 'Request sent'),
               subtitle:Text(incoming ? 'A PageClock reader wants to connect.' : 'Waiting for approval'),
-              trailing:incoming ? Wrap(spacing:4,children:[
-                TextButton(onPressed:()=>_respond(other,false),child:const Text('Decline')),
-                FilledButton(onPressed:()=>_respond(other,true),child:const Text('Accept')),
+              trailing:incoming ? Wrap(spacing:2,children:[
+                IconButton(tooltip:'Decline',onPressed:()=>_respond(other,false),icon:const Icon(Icons.close)),
+                IconButton(tooltip:'Accept',onPressed:()=>_respond(other,true),icon:const Icon(Icons.check)),
               ]) : null,
             );
           }),
@@ -184,10 +190,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
               trailing:IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
-              onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>FriendChatScreen(friendId:other,name:p?['display_name'] as String? ?? 'Friend'))),
+              selected:activeFriend==other,
+              selectedTileColor:Theme.of(context).colorScheme.secondaryContainer,
+              shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),
+              onTap:()=>setState(()=>activeFriend=other),
             );
           }),
-        ]),
+        ])),
     );
   }
 }
@@ -227,7 +236,8 @@ void openFriendProfile(BuildContext context, String friendId) {
 }
 
 class FriendChatScreen extends StatefulWidget {
-  const FriendChatScreen({super.key,required this.friendId,required this.name});
+  const FriendChatScreen({super.key,required this.friendId,required this.name,this.onClose});
+  final VoidCallback? onClose;
   final String friendId,name;
   @override State<FriendChatScreen> createState()=>_FriendChatScreenState();
 }
@@ -267,7 +277,7 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
   }
   @override Widget build(BuildContext context) {
     final me=Supabase.instance.client.auth.currentUser?.id;
-    return Scaffold(appBar:AppBar(title:TextButton(onPressed:()=>openFriendProfile(context,widget.friendId),
+    return Scaffold(appBar:AppBar(automaticallyImplyLeading:false, leading:widget.onClose==null?null:IconButton(tooltip:'Close conversation',onPressed:widget.onClose,icon:const Icon(Icons.arrow_back)),title:TextButton(onPressed:()=>openFriendProfile(context,widget.friendId),
       child:Text(widget.name)),actions:[IconButton(tooltip:'View profile',onPressed:()=>openFriendProfile(context,widget.friendId),icon:const Icon(Icons.account_circle_outlined))]),body:Column(children:[
       Expanded(child:me==null?const Center(child:Text('Sign in to chat')):StreamBuilder<List<Map<String,dynamic>>>(
         stream:messagesStream,
@@ -281,7 +291,12 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
           return ListView.builder(reverse:true,padding:const EdgeInsets.all(12),itemCount:messages.length,itemBuilder:(context,i){
             final m=messages[i],mine=m['sender']==me;
             return Align(alignment:mine?Alignment.centerRight:Alignment.centerLeft,
-              child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Text(m['body'] as String))));
+              child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),
+                child:Card(elevation:0,color:mine?Theme.of(context).colorScheme.primaryContainer:
+                  Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child:Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:10),
+                    child:SelectableText(m['body'] as String,style:TextStyle(color:mine?
+                      Theme.of(context).colorScheme.onPrimaryContainer:Theme.of(context).colorScheme.onSurface))))));
           });
         },
       )),
