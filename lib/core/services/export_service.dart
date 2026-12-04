@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:csv/csv.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import '../models/reading_session.dart';
 import '../models/subject.dart';
 
@@ -279,6 +280,7 @@ class SessionExportService {
   static SubjectBackupPlan planSubjectImport({
     required List<Map<String, dynamic>> backupSubjects,
     required List<Subject> existingSubjects,
+    Iterable<String> legacySessionSubjectIds = const [],
   }) {
     final existingById = <String, Subject>{
       for (final subject in existingSubjects) subject.id: subject,
@@ -287,6 +289,22 @@ class SessionExportService {
       for (final subject in existingSubjects)
         if (!subject.archived) subject.name.trim().toLowerCase(): subject,
     };
+    final archivedByName = <String, Subject>{};
+    final ambiguousArchivedNames = <String>{};
+
+    void rememberArchived(Subject subject) {
+      final normalizedName = subject.name.trim().toLowerCase();
+      final previous = archivedByName[normalizedName];
+      if (previous != null && previous.id != subject.id) {
+        ambiguousArchivedNames.add(normalizedName);
+      } else {
+        archivedByName[normalizedName] = subject;
+      }
+    }
+
+    for (final subject in existingSubjects) {
+      if (subject.archived) rememberArchived(subject);
+    }
     final seenIds = <String>{};
     final seenActiveNames = <String>{};
     final subjectsToImport = <Subject>[];
@@ -326,8 +344,99 @@ class SessionExportService {
 
       subjectsToImport.add(incoming);
       existingById[incoming.id] = incoming;
-      if (!incoming.archived) activeByName[normalizedName] = incoming;
+      if (!incoming.archived) {
+        activeByName[normalizedName] = incoming;
+      } else {
+        rememberArchived(incoming);
+      }
       subjectIdMap[incoming.id] = incoming.id;
+    }
+
+    // Early backups stored a display name in ReadingSession.subjectId and
+    // sometimes omitted the subjects collection entirely. Resolve those
+    // references to local or imported subjects before creating new records.
+    for (final legacyId in legacySessionSubjectIds) {
+      final trimmedId = legacyId.trim();
+      if (trimmedId.isEmpty || subjectIdMap.containsKey(legacyId)) {
+        continue;
+      }
+      // Exact local IDs always win, including older opaque IDs that do
+      // not follow the current UUID or prefixed-ID conventions.
+      final exactLocalSubject = existingById[trimmedId];
+      if (exactLocalSubject != null) {
+        subjectIdMap[legacyId] = exactLocalSubject.id;
+        continue;
+      }
+
+      final normalizedName = trimmedId.toLowerCase();
+      final activeMatch = activeByName[normalizedName];
+      final archivedMatch = archivedByName[normalizedName];
+      if (ambiguousArchivedNames.contains(normalizedName) ||
+          (activeMatch != null && archivedMatch != null)) {
+        throw FormatException(
+          'Legacy subject name "$trimmedId" matches multiple active or archived subjects. '
+          'Resolve the duplicate subject names before importing this backup.',
+        );
+      }
+      final matchingSubject = activeMatch ?? archivedMatch;
+      if (matchingSubject != null) {
+        subjectIdMap[legacyId] = matchingSubject.id;
+        continue;
+      }
+
+      // Unknown UUID-shaped values are stable IDs, not display names. Leave
+      // them unchanged rather than creating subjects named after opaque IDs.
+      final uuidParts = trimmedId.split('-');
+      final looksLikeUuid = uuidParts.length == 5 &&
+          uuidParts[0].length == 8 &&
+          uuidParts[1].length == 4 &&
+          uuidParts[2].length == 4 &&
+          uuidParts[3].length == 4 &&
+          uuidParts[4].length == 12 &&
+          uuidParts.every(
+            (part) => part.split('').every(
+              (character) => '0123456789abcdef'.contains(character.toLowerCase()),
+            ),
+          );
+      final normalizedId = trimmedId.toLowerCase();
+      final looksLikeStableId = looksLikeUuid ||
+          normalizedId.startsWith('legacy-') ||
+          normalizedId.startsWith('sub-') ||
+          normalizedId.startsWith('subject-');
+      if (looksLikeStableId) {
+        continue;
+      }
+
+      // General Focus is the built-in fallback, not a user-managed subject.
+      // Preserve the legacy reference instead of creating a duplicate record.
+      if (normalizedName == 'general focus') {
+        continue;
+      }
+
+      // Deterministic IDs make repeated imports and imports on another device
+      // converge on the same subject without a database migration.
+      final stableId = 'legacy-' +
+          crypto.sha256.convert(utf8.encode(normalizedName)).toString();
+      final existingWithStableId = existingById[stableId];
+      if (existingWithStableId != null) {
+        if (existingWithStableId.name.trim().toLowerCase() != normalizedName) {
+          throw FormatException(
+            'Generated legacy subject ID collides with a different local subject.',
+          );
+        }
+        subjectIdMap[legacyId] = existingWithStableId.id;
+        continue;
+      }
+
+      final importedLegacySubject = Subject(
+        id: stableId,
+        name: trimmedId,
+        color: '#64748B',
+      );
+      subjectsToImport.add(importedLegacySubject);
+      existingById[stableId] = importedLegacySubject;
+      activeByName[normalizedName] = importedLegacySubject;
+      subjectIdMap[legacyId] = stableId;
     }
 
     return SubjectBackupPlan(
