@@ -269,5 +269,202 @@ void main() {
         throwsA(isA<FormatException>()),
       );
     });
+    test('legacy session subject names map to matching local stable IDs', () {
+      const localReading = Subject(
+        id: 'subject-reading-stable',
+        name: 'Reading',
+        color: '#2563EB',
+      );
+      const archivedResearch = Subject(
+        id: 'subject-research-archived',
+        name: 'Research',
+        color: '#F97316',
+        archived: true,
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: [localReading, archivedResearch],
+        legacySessionSubjectIds: [
+          ' reading ',
+          'RESEARCH',
+        ],
+      );
+
+      expect(plan.subjectIdMap, {
+        ' reading ': 'subject-reading-stable',
+        'RESEARCH': 'subject-research-archived',
+      });
+      expect(plan.subjectsToImport, isEmpty);
+    });
+
+    test('explicit backup subject mappings take precedence over legacy name matching', () {
+      const local = Subject(
+        id: 'subject-legacy-name',
+        name: 'A different display name',
+        color: '#16A34A',
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [
+          {
+            'id': 'legacy-id',
+            'name': 'Research',
+            'color': '#2563EB',
+          },
+        ],
+        existingSubjects: [local],
+        legacySessionSubjectIds: ['legacy-id'],
+      );
+
+      expect(plan.subjectIdMap['legacy-id'], 'legacy-id');
+      expect(plan.subjectsToImport.single.id, 'legacy-id');
+    });
+
+    test('legacy names map to archived subjects imported from the same backup', () {
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [
+          {
+            'id': 'backup-old-research',
+            'name': 'Old Research',
+            'color': '#F97316',
+            'archived': true,
+          },
+        ],
+        existingSubjects: const [],
+        legacySessionSubjectIds: ['Old Research'],
+      );
+
+      expect(plan.subjectIdMap, {
+        'backup-old-research': 'backup-old-research',
+        'Old Research': 'backup-old-research',
+      });
+      expect(plan.subjectsToImport, hasLength(1));
+      expect(plan.subjectsToImport.single.archived, isTrue);
+    });
+
+    test('rejects a legacy name shared by active and archived subjects', () {
+      const active = Subject(
+        id: 'subject-reading-active',
+        name: 'Reading',
+        color: '#2563EB',
+      );
+      const archived = Subject(
+        id: 'subject-reading-archived',
+        name: 'Reading',
+        color: '#F97316',
+        archived: true,
+      );
+
+      expect(
+        () => SessionExportService.planSubjectImport(
+          backupSubjects: const [],
+          existingSubjects: const [active, archived],
+          legacySessionSubjectIds: ['Reading'],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('rejects a legacy name shared by multiple archived subjects', () {
+      const first = Subject(
+        id: 'subject-research-old',
+        name: 'Research',
+        color: '#2563EB',
+        archived: true,
+      );
+      const second = Subject(
+        id: 'subject-research-older',
+        name: 'Research',
+        color: '#F97316',
+        archived: true,
+      );
+
+      expect(
+        () => SessionExportService.planSubjectImport(
+          backupSubjects: const [],
+          existingSubjects: const [first, second],
+          legacySessionSubjectIds: ['Research'],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('unmatched legacy display names create deterministic subjects', () {
+      final firstPlan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: [
+          'New Subject',
+          ' new subject ',
+          'NEW SUBJECT',
+        ],
+      );
+
+      expect(firstPlan.subjectsToImport, hasLength(1));
+      final imported = firstPlan.subjectsToImport.single;
+      expect(imported.name, 'New Subject');
+      expect(imported.color, '#64748B');
+      expect(imported.id, startsWith('legacy-'));
+      expect(firstPlan.subjectIdMap, {
+        'New Subject': imported.id,
+        ' new subject ': imported.id,
+        'NEW SUBJECT': imported.id,
+      });
+
+      final repeatedPlan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: firstPlan.subjectsToImport,
+        legacySessionSubjectIds: ['new subject'],
+      );
+      expect(repeatedPlan.subjectsToImport, isEmpty);
+      expect(repeatedPlan.subjectIdMap['new subject'], imported.id);
+    });
+
+    test('preserves exact local opaque IDs before interpreting legacy names', () {
+      const local = Subject(
+        id: 'abc123',
+        name: 'Research',
+        color: '#2563EB',
+      );
+
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [local],
+        legacySessionSubjectIds: ['abc123'],
+      );
+
+      expect(plan.subjectIdMap, {'abc123': 'abc123'});
+      expect(plan.subjectsToImport, isEmpty);
+    });
+
+    test('UUID and prefixed stable IDs are not mistaken for display names', () {
+      const stableIds = [
+        '123e4567-e89b-12d3-a456-426614174000',
+        'sub-deep-work',
+        'subject-reading',
+        'legacy-previously-imported',
+      ];
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: stableIds,
+      );
+
+      expect(plan.subjectsToImport, isEmpty);
+      expect(plan.subjectIdMap, isEmpty);
+    });
+
+    test('General Focus legacy fallback does not create a duplicate subject', () {
+      final plan = SessionExportService.planSubjectImport(
+        backupSubjects: const [],
+        existingSubjects: const [],
+        legacySessionSubjectIds: ['General Focus', ' general focus '],
+      );
+
+      expect(plan.subjectsToImport, isEmpty);
+      expect(plan.subjectIdMap, isEmpty);
+    });
+
   });
 }
