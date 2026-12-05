@@ -1641,6 +1641,9 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       subjectPlan = SessionExportService.planSubjectImport(
         backupSubjects: importedSubjects,
         existingSubjects: existingSubjects,
+        legacySessionSubjectIds: importedSessions
+            .map((session) => session.subjectId)
+            .whereType<String>(),
       );
     } catch (error) {
       if (mounted) {
