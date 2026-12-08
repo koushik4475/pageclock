@@ -10,6 +10,13 @@ void main() {
       );
     });
 
+    test('negative remaining time does not move the deadline backwards', () {
+      expect(
+        PomodoroClock.deadlineAfter(nowUtcMs: 10000, remainingMs: -5000),
+        10000,
+      );
+    });
+
     test('accounts for delayed callbacks after background suspension', () {
       expect(
         PomodoroClock.remaining(
@@ -41,6 +48,20 @@ void main() {
         ),
         30000,
       );
+    });
+
+    test('returns zero for a zero or negative duration limit', () {
+      for (final maximumMs in [0, -1, -300000]) {
+        expect(
+          PomodoroClock.remaining(
+            deadlineUtcMs: 90000,
+            nowUtcMs: 10000,
+            maximumMs: maximumMs,
+          ),
+          0,
+          reason: 'maximumMs=$maximumMs must not produce a negative countdown',
+        );
+      }
     });
   });
 }
