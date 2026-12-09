@@ -30,6 +30,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   bool showAchievements = false;
   final focusInput = TextEditingController();
   bool focusLoaded = false;
+  bool avatarSynced = false;
 
   @override
   void initState() {
@@ -58,6 +59,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
         hiddenPresence..clear()..addAll((excluded as List).map((r) => r['hidden_from'] as String));
       } catch (_) { /* Migration not deployed yet. */ }
       await _pulse();
+      if (!avatarSynced) {
+        avatarSynced = true;
+        final meta = client.auth.currentUser?.userMetadata;
+        final photo = meta?['picture'] ?? meta?['avatar_url'];
+        if (photo is String && Uri.tryParse(photo)?.scheme == 'https') {
+          try { await client.rpc('friend_avatar_update',params:{'new_url':photo}); }
+          catch (_) { avatarSynced = false; /* Migration may not be deployed. */ }
+        }
+      }
       if (!focusLoaded) {
         try {
           final prefs = await client.rpc('friend_focus_view', params: {'other': me['user_id']});
@@ -77,7 +87,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
         r['user_a'] == me['user_id'] ? r['user_b'] as String : r['user_a'] as String).toList();
       final people = <String, Map<String, dynamic>>{};
       if (otherIds.isNotEmpty) {
-        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name').inFilter('user_id',otherIds);
+        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name,avatar_url').inFilter('user_id',otherIds);
         for (final item in result as List) {
           final p = Map<String, dynamic>.from(item as Map);
           try {
@@ -312,7 +322,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
 
   Future<Map<String, dynamic>?> _loadProfile() async {
     final row = await Supabase.instance.client.from('friend_profiles')
-        .select('display_name,friend_code')
+        .select('display_name,friend_code,avatar_url')
         .eq('user_id', widget.friendId).maybeSingle();
     if (row == null) return null;
     try {
@@ -370,9 +380,14 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             Center(child: CircleAvatar(
               radius: 52,
               backgroundColor: colors.primaryContainer,
+              foregroundImage: (row['avatar_url'] as String? ?? '').startsWith('https://')
+                ? NetworkImage(row['avatar_url'] as String) : null,
+              onForegroundImageError: (error, stackTrace) {},
               child: Icon(Icons.person_outline, size: 58,
                 color: colors.onPrimaryContainer),
             )),
+            const SizedBox(height: 12),
+            Text('Profile photo',textAlign:TextAlign.center,style:theme.textTheme.labelMedium),
             const SizedBox(height: 16),
             Text(name, textAlign: TextAlign.center,
               style: theme.textTheme.headlineSmall),
@@ -418,7 +433,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               ),
             ])),
             const SizedBox(height: 12),
-            Text('More profile details will appear here when your friend shares them.',
+            Text('Profile details are shared according to your friend’s privacy settings.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
           ]);
