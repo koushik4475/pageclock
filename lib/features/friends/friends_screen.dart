@@ -21,10 +21,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Map<String, Map<String, dynamic>> profiles = {};
   bool busy = true;
   bool showOnline = true;
+  final Set<String> hiddenPresence = {};
   String? error;
   Timer? heartbeat;
   bool loading = false;
   String? activeFriend;
+  bool showFocus = false;
+  bool showAchievements = false;
+  final focusInput = TextEditingController();
+  bool focusLoaded = false;
 
   @override
   void initState() {
@@ -48,16 +53,37 @@ class _FriendsScreenState extends State<FriendsScreen> {
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
       showOnline = me['show_online'] == true;
+      try {
+        final excluded = await client.from('friend_presence_exclusions').select('hidden_from');
+        hiddenPresence..clear()..addAll((excluded as List).map((r) => r['hidden_from'] as String));
+      } catch (_) { /* Migration not deployed yet. */ }
       await _pulse();
+      if (!focusLoaded) {
+        try {
+          final prefs = await client.rpc('friend_focus_view', params: {'other': me['user_id']});
+          if (prefs is List && prefs.isNotEmpty) {
+            final p = Map<String, dynamic>.from(prefs.first as Map);
+            focusInput.text = p['focus_label'] as String? ?? '';
+            showAchievements = p['show_achievements'] == true;
+          }
+          final mine = await client.from('friend_focus_settings').select('show_focus').eq('user_id', me['user_id']).maybeSingle();
+          showFocus = mine?['show_focus'] == true;
+          focusLoaded = true;
+        } catch (_) { /* Settings require migration 0008; do not overwrite. */ }
+      }
       final rows = await client.from('friend_links').select('user_a,user_b,requester,status,updated_at').order('updated_at', ascending: false);
       final relations = (rows as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
       final otherIds = relations.where((r) => r['status'] == 'accepted').map((r) =>
         r['user_a'] == me['user_id'] ? r['user_b'] as String : r['user_a'] as String).toList();
       final people = <String, Map<String, dynamic>>{};
       if (otherIds.isNotEmpty) {
-        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name,show_online,last_seen_at').inFilter('user_id',otherIds);
+        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name').inFilter('user_id',otherIds);
         for (final item in result as List) {
           final p = Map<String, dynamic>.from(item as Map);
+          try {
+            final presence = await client.rpc('friend_presence_view',params:{'other':p['user_id']});
+            if (presence is List && presence.isNotEmpty) p.addAll(Map<String,dynamic>.from(presence.first as Map));
+          } catch (_) { /* Private by default when unavailable. */ }
           people[p['user_id'] as String] = p;
         }
       }
@@ -115,8 +141,36 @@ class _FriendsScreenState extends State<FriendsScreen> {
     catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
   }
 
+  Future<void> _setPresenceForFriend(String other, bool visible) async {
+    try {
+      if (visible) {
+        await client.from('friend_presence_exclusions').delete().eq('owner_id', self!['user_id']).eq('hidden_from', other);
+      } else {
+        await client.from('friend_presence_exclusions').insert({'owner_id':self!['user_id'],'hidden_from':other});
+      }
+      if (mounted) setState(() { if (visible) { hiddenPresence.remove(other); } else { hiddenPresence.add(other); } });
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not update friend visibility')));
+    }
+  }
+
+  Future<void> _saveFocus() async {
+    try {
+      await client.rpc('friend_focus_update', params: {
+        'new_label': focusInput.text.trim(),
+        'visible_focus': showFocus,
+        'visible_achievements': showAchievements,
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile visibility saved')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save profile privacy settings')));
+    }
+  }
+
   @override
-  void dispose() { heartbeat?.cancel(); search.dispose(); super.dispose(); }
+  void dispose() { heartbeat?.cancel(); search.dispose(); focusInput.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -140,13 +194,31 @@ class _FriendsScreenState extends State<FriendsScreen> {
               IconButton(tooltip:'Copy Friend ID',onPressed:()=>Clipboard.setData(ClipboardData(text:self!['friend_code'] as String)),icon:const Icon(Icons.copy)),
             ]),
             const Text('Share this ID with someone you trust. Requests need your approval.'),
-            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Show when I am online'),
-              subtitle: const Text('Only accepted friends can see your activity.'),
+            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Share my activity with friends'),
+              subtitle: const Text('On by default. Never public; choose individual friends to hide from below.'),
               value: showOnline,onChanged: (value) {
                 setState(() => showOnline = value);
                 _pulse();
               }),
           ]))),
+          const SizedBox(height:18),
+          Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(
+            crossAxisAlignment:CrossAxisAlignment.start, children:[
+              Text('Your focus profile',style:Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height:8),
+              TextField(controller:focusInput,maxLength:100,
+                decoration:const InputDecoration(labelText:'What are you focusing on?',
+                  hintText:'e.g. Reading, deep work, fitness')),
+              SwitchListTile(contentPadding:EdgeInsets.zero,
+                title:const Text('Share current focus with friends'),
+                value:showFocus,onChanged:(v)=>setState(()=>showFocus=v)),
+              SwitchListTile(contentPadding:EdgeInsets.zero,
+                title:const Text('Show achievements to friends'),
+                subtitle:const Text('Off by default. Achievement badges are not available yet.'),
+                value:showAchievements,onChanged:(v)=>setState(()=>showAchievements=v)),
+              Align(alignment:Alignment.centerRight,
+                child:FilledButton(onPressed:_saveFocus,child:const Text('Save profile'))),
+            ]))),
           const SizedBox(height:18),
           Text('Find a friend',style:Theme.of(context).textTheme.titleLarge),
           const SizedBox(height:8),
@@ -189,7 +261,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 onPressed:()=>openFriendProfile(context,other)),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
-              trailing:IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
+              trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[
+                IconButton(tooltip:hiddenPresence.contains(other)?'Allow this friend to see activity':'Hide activity from this friend',
+                  icon:Icon(hiddenPresence.contains(other)?Icons.visibility_off_outlined:Icons.visibility_outlined),
+                  onPressed:()=>_setPresenceForFriend(other,hiddenPresence.contains(other))),
+                IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
+              ]),
               selected:activeFriend==other,
               selectedTileColor:Theme.of(context).colorScheme.secondaryContainer,
               shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),
@@ -230,9 +307,26 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   }
 
   void _reload() {
-    profile = Supabase.instance.client.from('friend_profiles')
-        .select('display_name,friend_code,show_online,last_seen_at')
+    profile = _loadProfile();
+  }
+
+  Future<Map<String, dynamic>?> _loadProfile() async {
+    final row = await Supabase.instance.client.from('friend_profiles')
+        .select('display_name,friend_code')
         .eq('user_id', widget.friendId).maybeSingle();
+    if (row == null) return null;
+    try {
+      final presence = await Supabase.instance.client.rpc('friend_presence_view',params:{'other':widget.friendId});
+      if (presence is List && presence.isNotEmpty) row.addAll(Map<String,dynamic>.from(presence.first as Map));
+    } catch (_) { /* Private when unavailable. */ }
+    try {
+      final focus = await Supabase.instance.client.rpc('friend_focus_view',
+        params: {'other': widget.friendId});
+      if (focus is List && focus.isNotEmpty) {
+        row.addAll(Map<String, dynamic>.from(focus.first as Map));
+      }
+    } catch (_) { /* Profile still works before the migration is deployed. */ }
+    return row;
   }
 
   String _activity(Map<String, dynamic> row) {
@@ -289,6 +383,18 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               label: Text(activity),
             )),
             const SizedBox(height: 24),
+            if ((row['focus_label'] as String? ?? '').isNotEmpty)
+              Card(child:ListTile(
+                leading:const Icon(Icons.track_changes_outlined),
+                title:const Text('Currently focusing on'),
+                subtitle:Text(row['focus_label'] as String),
+              )),
+            if (row['show_achievements'] == true)
+              Card(child:const ListTile(
+                leading:Icon(Icons.emoji_events_outlined),
+                title:Text('Achievements'),
+                subtitle:Text('No verified achievements to display yet.'),
+              )),
             Card(child: Column(children: [
               ListTile(
                 leading: const Icon(Icons.badge_outlined),
