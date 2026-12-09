@@ -25,6 +25,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Timer? heartbeat;
   bool loading = false;
   String? activeFriend;
+  bool showFocus = false;
+  bool showAchievements = false;
+  final focusInput = TextEditingController();
+  bool focusLoaded = false;
 
   @override
   void initState() {
@@ -49,6 +53,19 @@ class _FriendsScreenState extends State<FriendsScreen> {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
       showOnline = me['show_online'] == true;
       await _pulse();
+      if (!focusLoaded) {
+        try {
+          final prefs = await client.rpc('friend_focus_view', params: {'other': me['user_id']});
+          if (prefs is List && prefs.isNotEmpty) {
+            final p = Map<String, dynamic>.from(prefs.first as Map);
+            focusInput.text = p['focus_label'] as String? ?? '';
+            showAchievements = p['show_achievements'] == true;
+          }
+          final mine = await client.from('friend_focus_settings').select('show_focus').eq('user_id', me['user_id']).maybeSingle();
+          showFocus = mine?['show_focus'] == true;
+          focusLoaded = true;
+        } catch (_) { /* Settings require migration 0008; do not overwrite. */ }
+      }
       final rows = await client.from('friend_links').select('user_a,user_b,requester,status,updated_at').order('updated_at', ascending: false);
       final relations = (rows as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
       final otherIds = relations.where((r) => r['status'] == 'accepted').map((r) =>
@@ -115,8 +132,23 @@ class _FriendsScreenState extends State<FriendsScreen> {
     catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
   }
 
+  Future<void> _saveFocus() async {
+    try {
+      await client.rpc('friend_focus_update', params: {
+        'new_label': focusInput.text.trim(),
+        'visible_focus': showFocus,
+        'visible_achievements': showAchievements,
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile visibility saved')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save profile privacy settings')));
+    }
+  }
+
   @override
-  void dispose() { heartbeat?.cancel(); search.dispose(); super.dispose(); }
+  void dispose() { heartbeat?.cancel(); search.dispose(); focusInput.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -147,6 +179,24 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 _pulse();
               }),
           ]))),
+          const SizedBox(height:18),
+          Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(
+            crossAxisAlignment:CrossAxisAlignment.start, children:[
+              Text('Your focus profile',style:Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height:8),
+              TextField(controller:focusInput,maxLength:100,
+                decoration:const InputDecoration(labelText:'What are you focusing on?',
+                  hintText:'e.g. Reading, deep work, fitness')),
+              SwitchListTile(contentPadding:EdgeInsets.zero,
+                title:const Text('Share current focus with friends'),
+                value:showFocus,onChanged:(v)=>setState(()=>showFocus=v)),
+              SwitchListTile(contentPadding:EdgeInsets.zero,
+                title:const Text('Show achievements to friends'),
+                subtitle:const Text('Off by default. Achievement badges are not available yet.'),
+                value:showAchievements,onChanged:(v)=>setState(()=>showAchievements=v)),
+              Align(alignment:Alignment.centerRight,
+                child:FilledButton(onPressed:_saveFocus,child:const Text('Save profile'))),
+            ]))),
           const SizedBox(height:18),
           Text('Find a friend',style:Theme.of(context).textTheme.titleLarge),
           const SizedBox(height:8),
@@ -230,9 +280,22 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   }
 
   void _reload() {
-    profile = Supabase.instance.client.from('friend_profiles')
+    profile = _loadProfile();
+  }
+
+  Future<Map<String, dynamic>?> _loadProfile() async {
+    final row = await Supabase.instance.client.from('friend_profiles')
         .select('display_name,friend_code,show_online,last_seen_at')
         .eq('user_id', widget.friendId).maybeSingle();
+    if (row == null) return null;
+    try {
+      final focus = await Supabase.instance.client.rpc('friend_focus_view',
+        params: {'other': widget.friendId});
+      if (focus is List && focus.isNotEmpty) {
+        row.addAll(Map<String, dynamic>.from(focus.first as Map));
+      }
+    } catch (_) { /* Profile still works before the migration is deployed. */ }
+    return row;
   }
 
   String _activity(Map<String, dynamic> row) {
@@ -289,6 +352,18 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
               label: Text(activity),
             )),
             const SizedBox(height: 24),
+            if ((row['focus_label'] as String? ?? '').isNotEmpty)
+              Card(child:ListTile(
+                leading:const Icon(Icons.track_changes_outlined),
+                title:const Text('Currently focusing on'),
+                subtitle:Text(row['focus_label'] as String),
+              )),
+            if (row['show_achievements'] == true)
+              Card(child:const ListTile(
+                leading:Icon(Icons.emoji_events_outlined),
+                title:Text('Achievements'),
+                subtitle:Text('No verified achievements to display yet.'),
+              )),
             Card(child: Column(children: [
               ListTile(
                 leading: const Icon(Icons.badge_outlined),
