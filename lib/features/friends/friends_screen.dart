@@ -21,6 +21,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Map<String, Map<String, dynamic>> profiles = {};
   bool busy = true;
   bool showOnline = true;
+  final Set<String> hiddenPresence = {};
   String? error;
   Timer? heartbeat;
   bool loading = false;
@@ -52,6 +53,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
       showOnline = me['show_online'] == true;
+      try {
+        final excluded = await client.from('friend_presence_exclusions').select('hidden_from');
+        hiddenPresence..clear()..addAll((excluded as List).map((r) => r['hidden_from'] as String));
+      } catch (_) { /* Migration not deployed yet. */ }
       await _pulse();
       if (!focusLoaded) {
         try {
@@ -72,9 +77,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
         r['user_a'] == me['user_id'] ? r['user_b'] as String : r['user_a'] as String).toList();
       final people = <String, Map<String, dynamic>>{};
       if (otherIds.isNotEmpty) {
-        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name,show_online,last_seen_at').inFilter('user_id',otherIds);
+        final result = await client.from('friend_profiles').select('user_id,friend_code,display_name').inFilter('user_id',otherIds);
         for (final item in result as List) {
           final p = Map<String, dynamic>.from(item as Map);
+          try {
+            final presence = await client.rpc('friend_presence_view',params:{'other':p['user_id']});
+            if (presence is List && presence.isNotEmpty) p.addAll(Map<String,dynamic>.from(presence.first as Map));
+          } catch (_) { /* Private by default when unavailable. */ }
           people[p['user_id'] as String] = p;
         }
       }
@@ -132,6 +141,19 @@ class _FriendsScreenState extends State<FriendsScreen> {
     catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
   }
 
+  Future<void> _setPresenceForFriend(String other, bool visible) async {
+    try {
+      if (visible) {
+        await client.from('friend_presence_exclusions').delete().eq('owner_id', self!['user_id']).eq('hidden_from', other);
+      } else {
+        await client.from('friend_presence_exclusions').insert({'owner_id':self!['user_id'],'hidden_from':other});
+      }
+      if (mounted) setState(() { if (visible) { hiddenPresence.remove(other); } else { hiddenPresence.add(other); } });
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not update friend visibility')));
+    }
+  }
+
   Future<void> _saveFocus() async {
     try {
       await client.rpc('friend_focus_update', params: {
@@ -172,8 +194,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
               IconButton(tooltip:'Copy Friend ID',onPressed:()=>Clipboard.setData(ClipboardData(text:self!['friend_code'] as String)),icon:const Icon(Icons.copy)),
             ]),
             const Text('Share this ID with someone you trust. Requests need your approval.'),
-            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Show when I am online'),
-              subtitle: const Text('Only accepted friends can see your activity.'),
+            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Share my activity with friends'),
+              subtitle: const Text('On by default. Never public; choose individual friends to hide from below.'),
               value: showOnline,onChanged: (value) {
                 setState(() => showOnline = value);
                 _pulse();
@@ -239,7 +261,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 onPressed:()=>openFriendProfile(context,other)),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
-              trailing:IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
+              trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[
+                IconButton(tooltip:hiddenPresence.contains(other)?'Allow this friend to see activity':'Hide activity from this friend',
+                  icon:Icon(hiddenPresence.contains(other)?Icons.visibility_off_outlined:Icons.visibility_outlined),
+                  onPressed:()=>_setPresenceForFriend(other,hiddenPresence.contains(other))),
+                IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
+              ]),
               selected:activeFriend==other,
               selectedTileColor:Theme.of(context).colorScheme.secondaryContainer,
               shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),
@@ -285,9 +312,13 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
 
   Future<Map<String, dynamic>?> _loadProfile() async {
     final row = await Supabase.instance.client.from('friend_profiles')
-        .select('display_name,friend_code,show_online,last_seen_at')
+        .select('display_name,friend_code')
         .eq('user_id', widget.friendId).maybeSingle();
     if (row == null) return null;
+    try {
+      final presence = await Supabase.instance.client.rpc('friend_presence_view',params:{'other':widget.friendId});
+      if (presence is List && presence.isNotEmpty) row.addAll(Map<String,dynamic>.from(presence.first as Map));
+    } catch (_) { /* Private when unavailable. */ }
     try {
       final focus = await Supabase.instance.client.rpc('friend_focus_view',
         params: {'other': widget.friendId});
