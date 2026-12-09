@@ -271,7 +271,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 onPressed:()=>openFriendProfile(context,other)),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
-              trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[
+              trailing:Row(mainAxisSize:MainAxisSize.min,children:[
                 IconButton(tooltip:hiddenPresence.contains(other)?'Allow this friend to see activity':'Hide activity from this friend',
                   icon:Icon(hiddenPresence.contains(other)?Icons.visibility_off_outlined:Icons.visibility_outlined),
                   onPressed:()=>_setPresenceForFriend(other,hiddenPresence.contains(other))),
