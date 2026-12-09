@@ -204,35 +204,122 @@ class _FriendsScreenState extends State<FriendsScreen> {
 String friendThreadId(String a, String b) =>
     a.compareTo(b) < 0 ? '${a}_$b' : '${b}_$a';
 
+/// A dedicated profile route rather than a cramped modal dialog.
+/// Uses the application's active ThemeData so every PageClock palette works.
 void openFriendProfile(BuildContext context, String friendId) {
-  final profile = Supabase.instance.client.from('friend_profiles')
-      .select('display_name,friend_code,show_online,last_seen_at')
-      .eq('user_id', friendId).maybeSingle();
-  showDialog<void>(context: context, builder: (context) => AlertDialog(
-    title: const Text('Friend profile'),
-    content: FutureBuilder<Map<String,dynamic>?>(future: profile, builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const LinearProgressIndicator();
-      }
-      final row = snapshot.data;
-      if (row == null) return Text(snapshot.hasError
-          ? 'Could not load the profile. Reopen it to retry.'
-          : 'This profile is no longer available.');
-      final seen = DateTime.tryParse(row['last_seen_at'] as String? ?? '');
-      final online = row['show_online'] == true && seen != null &&
-          DateTime.now().difference(seen).inSeconds < 100;
-      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(row['display_name'] as String, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 12),
-          const Text('Friend ID'),
-          SelectableText(row['friend_code'] as String),
-          const SizedBox(height: 12),
-          Text(online ? 'Online' : 'Offline or hidden'),
-        ]);
-    }),
-    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Close'))],
+  Navigator.of(context).push(MaterialPageRoute<void>(
+    builder: (_) => FriendProfileScreen(friendId: friendId),
   ));
+}
+
+class FriendProfileScreen extends StatefulWidget {
+  const FriendProfileScreen({super.key, required this.friendId});
+  final String friendId;
+
+  @override
+  State<FriendProfileScreen> createState() => _FriendProfileScreenState();
+}
+
+class _FriendProfileScreenState extends State<FriendProfileScreen> {
+  late Future<Map<String, dynamic>?> profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  void _reload() {
+    profile = Supabase.instance.client.from('friend_profiles')
+        .select('display_name,friend_code,show_online,last_seen_at')
+        .eq('user_id', widget.friendId).maybeSingle();
+  }
+
+  String _activity(Map<String, dynamic> row) {
+    if (row['show_online'] != true) return 'Activity hidden';
+    final seen = DateTime.tryParse(row['last_seen_at'] as String? ?? '');
+    if (seen == null) return 'Last seen unavailable';
+    final age = DateTime.now().toUtc().difference(seen.toUtc());
+    if (!age.isNegative && age < const Duration(seconds: 100)) return 'Online';
+    // Never reveal a precise timestamp unless the user opted into presence.
+    final local = TimeOfDay.fromDateTime(seen.toLocal()).format(context);
+    return 'Last seen ${MaterialLocalizations.of(context).formatMediumDate(seen.toLocal())} at $local';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Friend profile')),
+      body: FutureBuilder<Map<String, dynamic>?>(
+        future: profile,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError || snapshot.data == null) {
+            return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Unable to load this friend profile.'),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () => setState(_reload),
+                icon: const Icon(Icons.refresh), label: const Text('Retry')),
+            ]));
+          }
+          final row = snapshot.data!;
+          final name = row['display_name'] as String? ?? 'PageClock friend';
+          final code = row['friend_code'] as String? ?? '';
+          final activity = _activity(row);
+          return ListView(padding: const EdgeInsets.all(20), children: [
+            const SizedBox(height: 12),
+            Center(child: CircleAvatar(
+              radius: 52,
+              backgroundColor: colors.primaryContainer,
+              child: Icon(Icons.person_outline, size: 58,
+                color: colors.onPrimaryContainer),
+            )),
+            const SizedBox(height: 16),
+            Text(name, textAlign: TextAlign.center,
+              style: theme.textTheme.headlineSmall),
+            const SizedBox(height: 8),
+            Center(child: Chip(
+              avatar: Icon(activity == 'Online' ? Icons.circle : Icons.schedule,
+                size: 14, color: activity == 'Online' ? colors.primary : colors.onSurfaceVariant),
+              label: Text(activity),
+            )),
+            const SizedBox(height: 24),
+            Card(child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.badge_outlined),
+                title: const Text('Friend ID'),
+                subtitle: SelectableText(code),
+                trailing: IconButton(
+                  tooltip: 'Copy Friend ID',
+                  icon: const Icon(Icons.copy_outlined),
+                  onPressed: code.isEmpty ? null : () {
+                    Clipboard.setData(ClipboardData(text: code));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Friend ID copied')));
+                  },
+                ),
+              ),
+              const Divider(height: 1),
+              const ListTile(
+                leading: Icon(Icons.lock_outline),
+                title: Text('Privacy'),
+                subtitle: Text('Activity is shown only when your friend allows it.'),
+              ),
+            ])),
+            const SizedBox(height: 12),
+            Text('More profile details will appear here when your friend shares them.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+          ]);
+        },
+      ),
+    );
+  }
 }
 
 class FriendChatScreen extends StatefulWidget {
