@@ -96,6 +96,49 @@ void main() {
       expect(imported.single.durationMs, equals(1800000));
     });
 
+    test('CSV import rejects truncated rows instead of silently dropping them', () {
+      const csv = 'id,started_at_utc,ended_at_utc,paused_total_ms,duration_ms,tz_offset_min,subject_id,note,source,device_id,created_at,updated_at\r\n'
+          'valid-session,1700000000000,1700001800000,0,1800000,330,,,,local,1700000000000,1700001800000\r\n'
+          'truncated-session,1700000000000,1700001800000';
+
+      expect(
+        () => SessionExportService.importFromCsv(csv),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('CSV row 3 must contain at least 12 columns'),
+          ),
+        ),
+      );
+    });
+
+    test('CSV import rejects malformed pause metadata rather than losing pause history', () {
+      const csv = 'id,started_at_utc,ended_at_utc,paused_total_ms,duration_ms,tz_offset_min,subject_id,note,source,device_id,created_at,updated_at,paused_at_utc,pause_intervals_json\r\n'
+          'broken-pause,1700000000000,1700001800000,60000,1740000,330,,,,local,1700000000000,1700001800000,,not-json';
+
+      expect(
+        () => SessionExportService.importFromCsv(csv),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('CSV row 2 is invalid'),
+          ),
+        ),
+      );
+    });
+
+    test('CSV import rejects non-object pause interval entries', () {
+      const csv = 'id,started_at_utc,ended_at_utc,paused_total_ms,duration_ms,tz_offset_min,subject_id,note,source,device_id,created_at,updated_at,paused_at_utc,pause_intervals_json\r\n'
+          'broken-pause,1700000000000,1700001800000,60000,1740000,330,,,,local,1700000000000,1700001800000,,[1]';
+
+      expect(
+        () => SessionExportService.importFromCsv(csv),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
     test('JSON Export and Import roundtrip preserves all fields', () {
       final json = SessionExportService.exportToJson(sampleSessions);
       final imported = SessionExportService.importFromJson(json);
