@@ -55,49 +55,75 @@ class SessionExportService {
     final result = <ReadingSession>[];
     for (int i = 1; i < rows.length; i++) {
       final row = rows[i];
-      if (row.length < 12) continue;
-
-      final pauseIntervals = <PauseInterval>[];
-      if (row.length > 13 && row[13].toString().isNotEmpty) {
-        try {
-          final decoded = jsonDecode(row[13].toString());
-          if (decoded is List) {
-            for (final item in decoded) {
-              if (item is Map) {
-                pauseIntervals.add(
-                  PauseInterval.fromMap(Map<String, dynamic>.from(item)),
-                );
-              }
-            }
-          }
-        } catch (_) {
-          // Legacy and malformed optional interval metadata must not prevent
-          // the rest of a CSV backup from being restored.
-        }
+      if (row.length < 12) {
+        throw FormatException(
+          'CSV row ${i + 1} must contain at least 12 columns; found ${row.length}.',
+        );
       }
 
-      result.add(
-        ReadingSession(
-          id: row[0].toString(),
-          startedAtUtc: int.parse(row[1].toString()),
-          endedAtUtc: row[2].toString().isEmpty ? null : int.tryParse(row[2].toString()),
-          pausedTotalMs: int.tryParse(row[3].toString()) ?? 0,
-          durationMs: int.tryParse(row[4].toString()) ?? 0,
-          tzOffsetMin: int.tryParse(row[5].toString()) ?? 0,
-          subjectId: row[6].toString().isEmpty ? null : row[6].toString(),
-          note: row[7].toString().isEmpty ? null : row[7].toString(),
-          source: row[8].toString().isEmpty ? 'timer' : row[8].toString(),
-          deviceId: row[9].toString().isEmpty ? 'local' : row[9].toString(),
-          createdAt: int.tryParse(row[10].toString()) ?? DateTime.now().millisecondsSinceEpoch,
-          updatedAt: int.tryParse(row[11].toString()) ?? DateTime.now().millisecondsSinceEpoch,
-          // The trailing column was added after the original 12-column CSV
-          // format. Older exports remain valid and import as unpaused sessions.
-          pausedAtUtc: row.length > 12 && row[12].toString().isNotEmpty
-              ? int.tryParse(row[12].toString())
-              : null,
-          pauseIntervals: pauseIntervals,
-        ),
-      );
+      try {
+        final id = row[0].toString().trim();
+        if (id.isEmpty) {
+          throw const FormatException('Session ID cannot be empty.');
+        }
+
+        final startedAt = int.parse(row[1].toString());
+        final endedAtText = row[2].toString();
+        final endedAt = endedAtText.isEmpty ? null : int.parse(endedAtText);
+        final pausedTotalMs = int.parse(row[3].toString());
+        final durationMs = int.parse(row[4].toString());
+        final tzOffsetMin = int.parse(row[5].toString());
+        final createdAt = int.parse(row[10].toString());
+        final updatedAt = int.parse(row[11].toString());
+
+        final pauseIntervals = <PauseInterval>[];
+        if (row.length > 13 && row[13].toString().isNotEmpty) {
+          final decoded = jsonDecode(row[13].toString());
+          if (decoded is! List) {
+            throw const FormatException('Pause intervals must be a JSON list.');
+          }
+          for (var intervalIndex = 0;
+              intervalIndex < decoded.length;
+              intervalIndex++) {
+            final item = decoded[intervalIndex];
+            if (item is! Map) {
+              throw FormatException(
+                'Pause interval ${intervalIndex + 1} must be an object.',
+              );
+            }
+            pauseIntervals.add(
+              PauseInterval.fromMap(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+
+        final pausedAtText =
+            row.length > 12 ? row[12].toString() : '';
+        final pausedAt = pausedAtText.isEmpty ? null : int.parse(pausedAtText);
+
+        result.add(
+          ReadingSession(
+            id: id,
+            startedAtUtc: startedAt,
+            endedAtUtc: endedAt,
+            pausedTotalMs: pausedTotalMs,
+            durationMs: durationMs,
+            tzOffsetMin: tzOffsetMin,
+            subjectId: row[6].toString().isEmpty ? null : row[6].toString(),
+            note: row[7].toString().isEmpty ? null : row[7].toString(),
+            source: row[8].toString().isEmpty ? 'timer' : row[8].toString(),
+            deviceId: row[9].toString().isEmpty ? 'local' : row[9].toString(),
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            // The trailing columns were added after the original 12-column
+            // CSV format. Older exports remain valid and import as unpaused.
+            pausedAtUtc: pausedAt,
+            pauseIntervals: pauseIntervals,
+          ),
+        );
+      } catch (error) {
+        throw FormatException('CSV row ${i + 1} is invalid: $error');
+      }
     }
     return result;
   }
