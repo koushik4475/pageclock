@@ -1620,7 +1620,19 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       importedSettings = parsed.settings;
       importedSubjects = parsed.subjects;
     } else {
-      importedSessions = SessionExportService.importFromCsv(rawData);
+      try {
+        importedSessions = SessionExportService.importFromCsv(rawData);
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('CSV import failed: $error'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
     }
 
     if (importedSessions.isEmpty && importedSettings == null && importedSubjects.isEmpty) {
