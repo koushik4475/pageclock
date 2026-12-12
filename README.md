@@ -49,13 +49,20 @@ PageClock features a built-in automated in-app update mechanism powered by GitHu
 
 ---
 
-## 🚨 MANDATORY: Android release delivery is required before calling a merge shipped
+## 🏗️ Architecture
 
-**STRICT PROJECT RULE — NO EXCEPTIONS:** A merge to `main` is not, by itself, an Android release. Every merge must pass the repository's required validation, but ordinary pushes to `main` must never access production signing secrets or publish an APK. A merged Android change is not shipped to installed users until a separate version-tag push, created from the exact validated current `main` HEAD, runs the protected production workflow and publishes a production-signed APK, matching SHA-256 sidecar, and stable GitHub Release. The in-app updater's `/releases/latest` endpoint must return that exact release.
+PageClock follows an offline-first, layered Flutter architecture:
 
-The release workflow is fail-closed: full validation must pass first; the existing production signing identity is mandatory; APK and checksum must match; and the latest-release API must return the exact new tag and both assets. Missing secrets, failed checks, stale/duplicate versions, missing assets, or API verification failures must fail the workflow. **Debug/unsigned APKs and throwaway signing keys are strictly forbidden as production-update fallbacks.** The tag-only workflow is the sole production signing and publishing path.
+- **State Management (`Riverpod`):** Reactive providers manage timer state, theme persistence, and session lifecycle without tight UI coupling.
+- **Local Persistence (`Drift / SQLite`):** All reading sessions, streaks, and preferences are stored locally on-device on Android/iOS, and in partitioned local storage on Web.
+- **Optional Web Sync (`Supabase`):** Web builds default to local-only Guest mode, with opt-in cloud backup and multi-device sync via Supabase Auth & Postgres.
+- **In-App Updates (`PageClockFileProvider`):** Queries GitHub Releases, verifies streaming SHA-256 checksums against `.sha256` sidecars, and hands verified APKs to Android's Package Installer.
 
-Do not mark Android work as shipped until the release is published and updater-visible. Report whether a real-device installation/update was tested; never claim device verification without evidence. The binding rules are in [AGENTS.md](AGENTS.md) and [the mandatory Android release policy](docs/ANDROID_RELEASE_POLICY.md).
+---
+
+## 🚀 Release & CI
+
+Production Android releases are built via tag-triggered GitHub Actions (`v*`), signed with the repository's release keystore, and published with matching `.sha256` checksums. See [docs/ANDROID_RELEASE_POLICY.md](docs/ANDROID_RELEASE_POLICY.md) for the full release policy.
 
 ## 🔐 Android Release Keystore Configuration (GitHub Actions)
 
