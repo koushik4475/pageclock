@@ -1,4 +1,5 @@
 import '../admin/client_operations.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
@@ -34,6 +35,14 @@ import '../timer/widgets/clock_face.dart';
 /// - photo_2026-11-07_16-19-45.jpg
 /// - photo_2026-11-07_16-19-50.jpg
 /// - photo_2026-11-07_16-19-55.jpg
+final installedVersionProvider = FutureProvider<String>((ref) async {
+  final info = await PackageInfo.fromPlatform();
+  final version = info.version.trim();
+  final build = info.buildNumber.trim();
+  if (version.isEmpty) return 'Version unavailable';
+  return build.isEmpty ? version : '$version+$build';
+});
+
 class TogglSettingsScreen extends ConsumerStatefulWidget {
   const TogglSettingsScreen({super.key});
 
@@ -265,6 +274,11 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     final settingsNotifier = ref.read(settingsProvider.notifier);
     final accountScope = ref.watch(accountScopeProvider);
     final isUserScope = CloudConfig.isEnabled && accountScope.isUser;
+    final installedVersion = ref.watch(installedVersionProvider).when(
+      data: (value) => value,
+      loading: () => 'Reading version…',
+      error: (_, __) => 'Version unavailable',
+    );
     final adminAccess = ref.watch(adminAccessProvider);
 
     final localTzName = DateTime.now().timeZoneName;
@@ -572,13 +586,13 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                 _buildDivider(isDark),
                 _buildTile(
                   title: 'About PageClock',
-                  subtitle: isUserScope ? '1.0.0 (Cloud Edition)' : '1.0.0 (Offline-First Edition)',
+                  subtitle: isUserScope ? '$installedVersion (Cloud Edition)' : '$installedVersion (Offline-First Edition)',
                   isDark: isDark,
                   onTap: () {
                     showAboutDialog(
                       context: context,
                       applicationName: 'PageClock',
-                      applicationVersion: '1.0.0',
+                      applicationVersion: installedVersion,
                       applicationLegalese: isUserScope
                           ? 'Focus & Reading Tracker\nZero trackers • Synced to your account • Your data is yours.'
                           : '100% Offline-First Focus & Reading Tracker\nZero analytics • Zero cloud sync • Your data is yours.',
