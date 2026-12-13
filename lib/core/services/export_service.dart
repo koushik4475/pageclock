@@ -53,6 +53,7 @@ class SessionExportService {
     if (rows.length <= 1) return [];
 
     final result = <ReadingSession>[];
+    final seenSessionIds = <String>{};
     for (int i = 1; i < rows.length; i++) {
       final row = rows[i];
       if (row.length < 12) {
@@ -65,6 +66,9 @@ class SessionExportService {
         final id = row[0].toString().trim();
         if (id.isEmpty) {
           throw const FormatException('Session ID cannot be empty.');
+        }
+        if (!seenSessionIds.add(id)) {
+          throw FormatException('Duplicate session ID "$id" in CSV backup.');
         }
 
         final startedAt = int.parse(row[1].toString());
