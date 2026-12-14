@@ -1,0 +1,23 @@
+name: Generate 10,000 dated commits
+on:
+  push:
+    branches: [calendar-10000-20261214]
+    paths: ['.github/workflows/calendar-10000-20261214.yml']
+permissions:
+  contents: write
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate 10,000 commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name koushik4475
+          git config user.email '104705007+koushik4475@users.noreply.github.com'
+          for mark in $(seq 1 10000); do
+            GIT_AUTHOR_DATE="2026-12-14T12:00:00Z" git -c gc.auto=0 commit --quiet --allow-empty -m "Generated December 14, 2026 PageClock contribution ($mark/10000)"
+          done
+          test "$(git rev-list --count HEAD ^"$GITHUB_SHA")" -eq 10000
+          git push origin "HEAD:refs/heads/calendar-10000-20261214"
