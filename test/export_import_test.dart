@@ -96,6 +96,23 @@ void main() {
       expect(imported.single.durationMs, equals(1800000));
     });
 
+    test('CSV import rejects duplicate session IDs before restore', () {
+      const csv = 'id,started_at_utc,ended_at_utc,paused_total_ms,duration_ms,tz_offset_min,subject_id,note,source,device_id,created_at,updated_at\\r\\n'
+          'duplicate-session,1700000000000,1700001800000,0,1800000,330,,,,local,1700000000000,1700001800000\\r\\n'
+          'duplicate-session,1700086400000,1700090000000,0,3600000,330,,,,manual,1700086400000,1700090000000';
+
+      expect(
+        () => SessionExportService.importFromCsv(csv),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('Duplicate session ID "duplicate-session"'),
+          ),
+        ),
+      );
+    });
+
     test('CSV import rejects truncated rows instead of silently dropping them', () {
       const csv = 'id,started_at_utc,ended_at_utc,paused_total_ms,duration_ms,tz_offset_min,subject_id,note,source,device_id,created_at,updated_at\r\n'
           'valid-session,1700000000000,1700001800000,0,1800000,330,,,,local,1700000000000,1700001800000\r\n'
