@@ -285,15 +285,22 @@ class SessionExportService {
 
   static List<ReadingSession> _decodeSessions(List<dynamic> rawSessions) {
     final sessions = <ReadingSession>[];
+    final seenSessionIds = <String>{};
     for (var index = 0; index < rawSessions.length; index++) {
       final item = rawSessions[index];
       if (item is! Map) {
         throw FormatException('Session ${index + 1} must be an object.');
       }
       try {
-        sessions.add(
-          ReadingSession.fromMap(Map<String, dynamic>.from(item)),
+        final session = ReadingSession.fromMap(
+          Map<String, dynamic>.from(item),
         );
+        if (!seenSessionIds.add(session.id)) {
+          throw FormatException(
+            'Duplicate session ID "${session.id}" in JSON backup.',
+          );
+        }
+        sessions.add(session);
       } catch (error) {
         throw FormatException('Session ${index + 1} is invalid: $error');
       }
