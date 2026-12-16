@@ -668,8 +668,17 @@ class AdminClientDetailScreen extends StatelessWidget {
     final entries = client.dailyFocusMs.entries.toList()..sort((a,b) => a.key.compareTo(b.key));
     final points = entries.skip(entries.length > 30 ? entries.length - 30 : 0).map((e) =>
       AdminDailyPoint(DateTime.tryParse(e.key) ?? DateTime.now(), e.value)).toList();
-    return Scaffold(appBar: AppBar(title: const Text('Client analytics')),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
+    return Theme(data: ThemeData.dark(useMaterial3: true).copyWith(
+      scaffoldBackgroundColor: const Color(0xFF090F20),
+      colorScheme: const ColorScheme.dark(primary: Color(0xFF7777FF), surface: Color(0xFF121C32)),
+      appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF0D1529), foregroundColor: Colors.white),
+    ), child: Scaffold(appBar: AppBar(title: const Text('PageClock  /  Client Analytics')),
+      body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1440),
+      child: ListView(padding: EdgeInsets.symmetric(
+        horizontal: MediaQuery.sizeOf(context).width < 600 ? 16 : 28, vertical: 22), children: [
+        const Text('Focus performance, streaks and account activity',
+          style: TextStyle(color: Color(0xFFA3B2CF), fontSize: 13)),
+        const SizedBox(height: 20),
         Column(children: [
           _Avatar(url: client.avatarUrl, name: client.name, radius: 38),
           const SizedBox(height: 12),
@@ -682,8 +691,8 @@ class AdminClientDetailScreen extends StatelessWidget {
         const SizedBox(height: 22),
         LayoutBuilder(builder: (context, box) => GridView.count(
           shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: box.maxWidth > 1000 ? 5 : box.maxWidth > 650 ? 3 : 2,
-          crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.7,
+          crossAxisCount: box.maxWidth > 900 ? 5 : box.maxWidth > 540 ? 3 : 2,
+          crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: box.maxWidth < 540 ? 1.45 : 1.55,
           children: [
             _Metric('Lifetime focus', formatAdminDuration(client.totalFocusMs), Icons.timer, cs.primary),
             _Metric('This week', formatAdminDuration(client.weekFocusMs), Icons.date_range, const Color(0xFF0EA5E9)),
@@ -693,7 +702,7 @@ class AdminClientDetailScreen extends StatelessWidget {
           ])),
         const SizedBox(height: 18),
         _Panel(title: 'Daily focus activity', subtitle: 'Based on completed sessions',
-          child: SizedBox(height: 220, child: _Chart(points))),
+          child: SizedBox(height: 240, child: _Chart(points))),
         const SizedBox(height: 18),
         _Panel(title: 'Account activity', subtitle: 'Usage metadata only',
           child: Column(children: [
@@ -703,7 +712,7 @@ class AdminClientDetailScreen extends StatelessWidget {
             _Info('Signup country', client.signupCountryName ?? 'Unknown / not detected'),
             _Info('Country code', client.signupCountryCode ?? '—'),
           ])),
-      ]));
+      ])))));
   }
 }
 
@@ -715,17 +724,17 @@ class _Metric extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(17),
-        border: Border.all(color: cs.outlineVariant.withOpacity(.7))),
+    return Container(padding: const EdgeInsets.all(17),
+      decoration: BoxDecoration(color: const Color(0xFF121C32), borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xFF2A3853))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Icon(icon, color: color, size: 20),
+          Container(width: 34, height: 34, decoration: BoxDecoration(color: color.withOpacity(.14), borderRadius: BorderRadius.circular(10)), child: Icon(icon, color: color, size: 20)),
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             FittedBox(fit: BoxFit.scaleDown, child: Text(value,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900))),
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900, color: Colors.white))),
             Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+              style: TextStyle(fontSize: 11, color: const Color(0xFFA3B2CF))),
           ]),
         ]));
   }
@@ -739,12 +748,12 @@ class _Panel extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Container(padding: const EdgeInsets.all(17),
-      decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(19),
-        border: Border.all(color: cs.outlineVariant.withOpacity(.7))),
+      decoration: BoxDecoration(color: const Color(0xFF121C32), borderRadius: BorderRadius.circular(19),
+        border: Border.all(color: const Color(0xFF2A3853))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
         const SizedBox(height: 3),
-        Text(subtitle, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+        Text(subtitle, style: TextStyle(fontSize: 11, color: const Color(0xFFA3B2CF))),
         const SizedBox(height: 16), child,
       ]));
   }
