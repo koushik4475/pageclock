@@ -243,6 +243,22 @@ void main() {
       expect(parsed.subjects.last['archived'], isTrue);
     });
 
+    test('JSON backup rejects duplicate session IDs without partial data', () {
+      final session = sampleSessions.first.toMap();
+      final parsed = SessionExportService.parseBackup(jsonEncode({
+        'schema': 2,
+        'sessions': [
+          session,
+          {...session, 'started_at_utc': 1700086400000},
+        ],
+        'subjects': <Map<String, dynamic>>[],
+      }));
+
+      expect(parsed.isValid, isFalse);
+      expect(parsed.sessions, isEmpty);
+      expect(parsed.errorMessage, contains('Duplicate session ID "session-1"'));
+    });
+
     test('backup parser rejects unsupported future schemas without partial data', () {
       final parsed = SessionExportService.parseBackup(
         jsonEncode({'schema': 3, 'sessions': sampleSessions.map((s) => s.toMap()).toList()}),
