@@ -218,7 +218,7 @@ jobs:
         run: dart run build_runner build
 
       - name: Build Android debug APK without release credentials
-        run: flutter build apk --debug --target-platform=android-arm64,android-x64 --no-pub
+        run: flutter build apk --debug --target-platform=android-x64 --no-pub
 
       - name: Test matching, different and invalid APK signatures
         run: bash scripts/test_android_signer_continuity.sh build/app/outputs/flutter-apk/app-debug.apk
