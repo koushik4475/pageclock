@@ -1,0 +1,88 @@
+name: Local Android Release APK (Self-Hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.2+502)'
+        required: true
+        default: 'v1.0.2+502'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-android:
+    name: Build signed APK & upload to GitHub Release
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Decode signing keystore & build release APK
+        shell: powershell
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_BASE64)) {
+            throw "ANDROID_KEYSTORE_BASE64 secret is missing."
+          }
+
+          $keystorePath = Join-Path $env:RUNNER_TEMP "pageclock-release.jks"
+          [IO.File]::WriteAllBytes($keystorePath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+          $env:ANDROID_KEYSTORE_PATH = $keystorePath
+
+          $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+          $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+          $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+          $env:Path = "C:\src\flutter\bin;$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+
+          Write-Host "Running flutter pub get..."
+          & "C:\src\flutter\bin\flutter.bat" pub get
+
+          Write-Host "Building signed release APK..."
+          & "C:\src\flutter\bin\flutter.bat" build apk --release
+
+          $apkSrc = "build\app\outputs\flutter-apk\app-release.apk"
+          if (-not (Test-Path $apkSrc)) {
+            throw "APK not found at $apkSrc"
+          }
+
+          $outDir = Join-Path $env:RUNNER_TEMP "release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $apkName = "PageClock-$($env:RELEASE_TAG).apk"
+          $apkDest = Join-Path $outDir $apkName
+          Copy-Item -Path $apkSrc -Destination $apkDest -Force
+
+          $hash = (Get-FileHash -Path $apkDest -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path $outDir "$apkName.sha256"
+          Set-Content -Path $shaPath -Value "$hash  $apkName" -NoNewline
+
+          Write-Host "Built $apkName ($((Get-Item $apkDest).Length) bytes)"
+          Write-Host "SHA256: $hash"
+
+      - name: Upload APK and checksum to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          make_latest: 'true'
+          files: |
+            ${{ runner.temp }}/release-assets/PageClock-${{ inputs.tag }}.apk
+            ${{ runner.temp }}/release-assets/PageClock-${{ inputs.tag }}.apk.sha256
+
+      - name: Remove temporary signing keystore
+        if: always()
+        shell: powershell
+        run: |
+          $keystorePath = Join-Path $env:RUNNER_TEMP "pageclock-release.jks"
+          if (Test-Path $keystorePath) {
+            Remove-Item -Path $keystorePath -Force
+          }
