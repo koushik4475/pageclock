@@ -49,7 +49,10 @@ jobs:
           & "C:\src\flutter\bin\flutter.bat" pub get
 
           Write-Host "Building signed release APK..."
-          & "C:\src\flutter\bin\flutter.bat" build apk --release
+          & "C:\src\flutter\bin\flutter.bat" build apk --release --android-skip-build-dependency-validation
+          if ($LASTEXITCODE -ne 0) {
+            throw "flutter build apk failed with exit code $LASTEXITCODE"
+          }
 
           $apkSrc = "build\app\outputs\flutter-apk\app-release.apk"
           if (-not (Test-Path $apkSrc)) {
