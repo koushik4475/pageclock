@@ -35,7 +35,20 @@ void main() {
       );
     });
 
-    test('malformed, null and negative values fail closed', () {
+    test('null values fail closed', () {
+      final activity = FriendWeeklyActivity.fromJson({
+        'focus_minutes': null,
+        'session_count': null,
+        'active_days': null,
+      });
+
+      expect(activity.focusMinutes, 0);
+      expect(activity.sessionCount, 0);
+      expect(activity.activeDays, 0);
+      expect(activity.focusTimeLabel, '0m');
+    });
+
+    test('malformed, negative and out-of-range values fail closed', () {
       final activity = FriendWeeklyActivity.fromJson({
         'focus_minutes': -20,
         'session_count': 'not-a-number',
