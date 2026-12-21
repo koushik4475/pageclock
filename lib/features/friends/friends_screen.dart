@@ -1,10 +1,12 @@
 import 'dart:async';
-import 'friends_workspace.dart';
-import 'friend_profile_activity.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
+
+import 'friend_profile_activity.dart';
+import 'friends_workspace.dart';
 
 /// Friends are opt-in. Search is exact-code only; no public account directory.
 class FriendsScreen extends StatefulWidget {
@@ -410,7 +412,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   String _joinedLabel(Map<String, dynamic> row) {
     final createdAt = DateTime.tryParse(row['created_at'] as String? ?? '');
     if (createdAt == null) return 'PageClock friend';
-    return 'Member since ${MaterialLocalizations.of(context).formatMediumDate(createdAt.toLocal())}';
+    return 'Profile created ${MaterialLocalizations.of(context).formatMediumDate(createdAt.toLocal())}';
   }
 
   String _initial(String name) {
@@ -821,7 +823,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(
             leading: const Icon(Icons.calendar_month_outlined),
-            title: const Text('PageClock member'),
+            title: const Text('Friend profile'),
             subtitle: Text(_joinedLabel(row)),
           ),
         ],
