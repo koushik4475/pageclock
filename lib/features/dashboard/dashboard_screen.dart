@@ -10,7 +10,9 @@ import '../../core/models/reading_session.dart';
 import '../../core/settings/app_settings.dart';
 import 'reading_desk_artwork.dart';
 import '../../stats/stats_engine.dart';
+import '../admin/client_operations.dart';
 import '../auth/domain/auth_models.dart';
+import '../friends/friends_screen.dart';
 
 /// Responsive home dashboard using only data already tracked by PageClock.
 ///
@@ -113,6 +115,7 @@ class DashboardScreen extends StatelessWidget {
                             : profile,
                         avatarUrl: currentUser?.avatarUrl,
                         isDark: isDark,
+                        showMobileActions: !isDesktop && currentUser != null,
                         onToggleTheme: onToggleTheme,
                         onOpenProfile: onOpenProfile ?? () => onNavigate(4),
                       ),
@@ -254,6 +257,7 @@ class _DashboardHeader extends StatelessWidget {
   final bool isDark;
   final VoidCallback onToggleTheme;
   final VoidCallback onOpenProfile;
+  final bool showMobileActions;
 
   const _DashboardHeader({
     required this.greeting,
@@ -261,6 +265,7 @@ class _DashboardHeader extends StatelessWidget {
     required this.profileName,
     this.avatarUrl,
     required this.isDark,
+    this.showMobileActions = false,
     required this.onToggleTheme,
     required this.onOpenProfile,
   });
@@ -296,6 +301,30 @@ class _DashboardHeader extends StatelessWidget {
             ],
           ),
         ),
+        if (showMobileActions) ...[
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ClientInbox()),
+            ),
+            icon: const Icon(Icons.notifications_outlined),
+            color: colors.onSurfaceVariant,
+            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+            padding: EdgeInsets.zero,
+          ),
+          IconButton(
+            tooltip: 'Friends & chat',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const FriendsScreen()),
+            ),
+            icon: const Icon(Icons.people_outline),
+            color: colors.onSurfaceVariant,
+            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+            padding: EdgeInsets.zero,
+          ),
+        ],
         IconButton(
           tooltip: isDark
               ? 'Switch to PageClock Classic light mode'
