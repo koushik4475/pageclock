@@ -64,7 +64,7 @@ actual="$(bash "$SELECTOR" "$TMP/incomplete-latest.json" "2026-12-21T08:00:00Z")
   exit 1
 }
 
-cat > "$TMP-latest-complete.json" <<'JSON'
+cat > "$TMP/latest-complete.json" <<'JSON'
 [
   {
     "tag_name": "v1.0.2+502",
@@ -95,7 +95,7 @@ cat > "$TMP-latest-complete.json" <<'JSON'
 ]
 JSON
 
-actual="$(bash "$SELECTOR" "$TMP-latest-complete.json" "2026-12-21T08:00:00Z")"
+actual="$(bash "$SELECTOR" "$TMP/latest-complete.json" "2026-12-21T08:00:00Z")"
 [[ "$actual" == "$(printf '%s\t%s\t%s\t%s' \
   "v1.0.2+502" \
   "https://example.invalid/PageClock-v1.0.2+502.apk" \
