@@ -61,6 +61,12 @@ jobs:
             throw "flutter pub get failed with exit code $LASTEXITCODE"
           }
 
+          Write-Host "Running Drift code generation (build_runner)..."
+          & "$flutterDir\bin\dart.bat" run build_runner build --delete-conflicting-outputs
+          if ($LASTEXITCODE -ne 0) {
+            throw "build_runner failed with exit code $LASTEXITCODE"
+          }
+
           Write-Host "Building signed release APK..."
           & "$flutterDir\bin\flutter.bat" build apk --release
           if ($LASTEXITCODE -ne 0) {
