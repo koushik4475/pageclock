@@ -115,7 +115,7 @@ class DashboardScreen extends StatelessWidget {
                             : profile,
                         avatarUrl: currentUser?.avatarUrl,
                         isDark: isDark,
-                        showMobileActions: !isDesktop && currentUser != null,
+                        showMobileActions: MediaQuery.sizeOf(context).width < 1120 && currentUser != null,
                         onToggleTheme: onToggleTheme,
                         onOpenProfile: onOpenProfile ?? () => onNavigate(4),
                       ),

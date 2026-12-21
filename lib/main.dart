@@ -29,6 +29,7 @@ import 'features/calendar/calendar_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/friends/friends_screen.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
+import 'features/profile/client_profile_screen.dart';
 import 'features/reports/reports_screen.dart';
 import 'features/settings/toggl_settings_screen.dart';
 import 'features/timer/toggl_timer_screen.dart';
@@ -414,10 +415,20 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     }
 
     void openProfile() {
-      if (!CloudConfig.isEnabled) {
-        navigate(4);
-      } else if (authUser != null) {
-        showAccountMenuDialog(context);
+      if (!CloudConfig.isEnabled || authUser != null) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ClientProfileScreen(
+              sessions: sessions,
+              settings: settings,
+              onOpenSettings: () {
+                Navigator.of(context).pop();
+                navigate(4);
+              },
+            ),
+          ),
+        );
       } else {
         showSignInDialog(context);
       }
