@@ -22,6 +22,14 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
+      - name: Set up Flutter (matches ci.yml)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+
       - name: Decode signing keystore & build release APK
         shell: powershell
         env:
@@ -43,13 +51,19 @@ jobs:
           $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
           $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
           $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-          $env:Path = "C:\src\flutter\bin;$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+          $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+
+          Write-Host "Flutter version:"
+          flutter --version
 
           Write-Host "Running flutter pub get..."
-          & "C:\src\flutter\bin\flutter.bat" pub get
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) {
+            throw "flutter pub get failed with exit code $LASTEXITCODE"
+          }
 
           Write-Host "Building signed release APK..."
-          & "C:\src\flutter\bin\flutter.bat" build apk --release --android-skip-build-dependency-validation
+          flutter build apk --release
           if ($LASTEXITCODE -ne 0) {
             throw "flutter build apk failed with exit code $LASTEXITCODE"
           }
