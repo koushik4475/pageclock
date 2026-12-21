@@ -22,14 +22,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - name: Set up Flutter (matches ci.yml)
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: '3.47.9'
-          cache: true
-          pub-cache: true
-
       - name: Decode signing keystore & build release APK
         shell: powershell
         env:
@@ -44,6 +36,13 @@ jobs:
             throw "ANDROID_KEYSTORE_BASE64 secret is missing."
           }
 
+          $flutterDir = "C:\actions-runner\flutter-3.47.9"
+          if (-not (Test-Path "$flutterDir\bin\flutter.bat")) {
+            Write-Host "Cloning Flutter 3.47.9..."
+            git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git $flutterDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed to clone Flutter 3.47.9" }
+          }
+
           $keystorePath = Join-Path $env:RUNNER_TEMP "pageclock-release.jks"
           [IO.File]::WriteAllBytes($keystorePath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
           $env:ANDROID_KEYSTORE_PATH = $keystorePath
@@ -51,19 +50,19 @@ jobs:
           $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
           $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
           $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-          $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+          $env:Path = "$flutterDir\bin;$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
 
           Write-Host "Flutter version:"
-          flutter --version
+          & "$flutterDir\bin\flutter.bat" --version
 
           Write-Host "Running flutter pub get..."
-          flutter pub get
+          & "$flutterDir\bin\flutter.bat" pub get
           if ($LASTEXITCODE -ne 0) {
             throw "flutter pub get failed with exit code $LASTEXITCODE"
           }
 
           Write-Host "Building signed release APK..."
-          flutter build apk --release
+          & "$flutterDir\bin\flutter.bat" build apk --release
           if ($LASTEXITCODE -ne 0) {
             throw "flutter build apk failed with exit code $LASTEXITCODE"
           }
