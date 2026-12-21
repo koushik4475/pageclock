@@ -1,9 +1,12 @@
 import 'dart:async';
-import 'friends_workspace.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
+
+import 'friend_profile_activity.dart';
+import 'friends_workspace.dart';
 
 /// Friends are opt-in. Search is exact-code only; no public account directory.
 class FriendsScreen extends StatefulWidget {
@@ -28,6 +31,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   String? activeFriend;
   bool showFocus = false;
   bool showAchievements = false;
+  bool showActivity = false;
   final focusInput = TextEditingController();
   bool focusLoaded = false;
   bool avatarSynced = false;
@@ -76,8 +80,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
             focusInput.text = p['focus_label'] as String? ?? '';
             showAchievements = p['show_achievements'] == true;
           }
-          final mine = await client.from('friend_focus_settings').select('show_focus').eq('user_id', me['user_id']).maybeSingle();
+          final mine = await client.from('friend_focus_settings').select('show_focus,show_activity').eq('user_id', me['user_id']).maybeSingle();
           showFocus = mine?['show_focus'] == true;
+          showActivity = mine?['show_activity'] == true;
           focusLoaded = true;
         } catch (_) { /* Settings require migration 0008; do not overwrite. */ }
       }
@@ -170,6 +175,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
         'new_label': focusInput.text.trim(),
         'visible_focus': showFocus,
         'visible_achievements': showAchievements,
+        'visible_activity': showActivity,
       });
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profile visibility saved')));
@@ -223,8 +229,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 title:const Text('Share current focus with friends'),
                 value:showFocus,onChanged:(v)=>setState(()=>showFocus=v)),
               SwitchListTile(contentPadding:EdgeInsets.zero,
+                title:const Text('Share weekly focus statistics'),
+                subtitle:const Text('Share total focus time, sessions and active days from the last 7 days. Reading titles and notes stay private.'),
+                value:showActivity,onChanged:(v)=>setState(()=>showActivity=v)),
+              SwitchListTile(contentPadding:EdgeInsets.zero,
                 title:const Text('Show achievements to friends'),
-                subtitle:const Text('Off by default. Achievement badges are not available yet.'),
+                subtitle:const Text('Off by default. Verified badges will appear here when available.'),
                 value:showAchievements,onChanged:(v)=>setState(()=>showAchievements=v)),
               Align(alignment:Alignment.centerRight,
                 child:FilledButton(onPressed:_saveFocus,child:const Text('Save profile'))),
@@ -320,8 +330,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
 String friendThreadId(String a, String b) =>
     a.compareTo(b) < 0 ? '${a}_$b' : '${b}_$a';
 
-/// A dedicated profile route rather than a cramped modal dialog.
-/// Uses the application's active ThemeData so every PageClock palette works.
+/// Opens the friend's full PageClock profile.
 void openFriendProfile(BuildContext context, String friendId) {
   Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => FriendProfileScreen(friendId: friendId),
@@ -350,41 +359,94 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
   }
 
   Future<Map<String, dynamic>?> _loadProfile() async {
-    final row = await Supabase.instance.client.from('friend_profiles')
-        .select('display_name,friend_code,avatar_url')
+    final client = Supabase.instance.client;
+    final fetched = await client.from('friend_profiles')
+        .select('display_name,friend_code,avatar_url,created_at')
         .eq('user_id', widget.friendId).maybeSingle();
-    if (row == null) return null;
+    if (fetched == null) return null;
+
+    final row = Map<String, dynamic>.from(fetched);
     try {
-      final presence = await Supabase.instance.client.rpc('friend_presence_view',params:{'other':widget.friendId});
-      if (presence is List && presence.isNotEmpty) row.addAll(Map<String,dynamic>.from(presence.first as Map));
-    } catch (_) { /* Private when unavailable. */ }
+      final presence = await client.rpc('friend_presence_view',
+        params: {'other': widget.friendId});
+      if (presence is List && presence.isNotEmpty) {
+        row.addAll(Map<String, dynamic>.from(presence.first as Map));
+      }
+    } catch (_) {
+      // Presence stays private when the filtered RPC is unavailable.
+    }
+
     try {
-      final focus = await Supabase.instance.client.rpc('friend_focus_view',
+      final focus = await client.rpc('friend_focus_view',
         params: {'other': widget.friendId});
       if (focus is List && focus.isNotEmpty) {
         row.addAll(Map<String, dynamic>.from(focus.first as Map));
       }
-    } catch (_) { /* Profile still works before the migration is deployed. */ }
+    } catch (_) {
+      // The identity profile still works if optional preferences are not deployed.
+    }
+
+    try {
+      final activity = await client.rpc('friend_profile_activity_view',
+        params: {'other': widget.friendId});
+      if (activity is List && activity.isNotEmpty) {
+        row['weekly_activity'] = FriendWeeklyActivity.fromJson(
+          Map<String, dynamic>.from(activity.first as Map));
+      }
+    } catch (_) {
+      // Fail closed. Never query another user's reading_sessions from the client.
+    }
     return row;
   }
 
-  String _activity(Map<String, dynamic> row) {
+  String _activityLabel(Map<String, dynamic> row) {
     if (row['show_online'] != true) return 'Activity hidden';
     final seen = DateTime.tryParse(row['last_seen_at'] as String? ?? '');
-    if (seen == null) return 'Last seen unavailable';
+    if (seen == null) return 'Status unavailable';
     final age = DateTime.now().toUtc().difference(seen.toUtc());
     if (!age.isNegative && age < const Duration(seconds: 100)) return 'Online';
-    // Never reveal a precise timestamp unless the user opted into presence.
-    final local = TimeOfDay.fromDateTime(seen.toLocal()).format(context);
-    return 'Last seen ${MaterialLocalizations.of(context).formatMediumDate(seen.toLocal())} at $local';
+    if (age.isNegative) return 'Recently active';
+    return 'Last seen ${MaterialLocalizations.of(context).formatMediumDate(seen.toLocal())}';
+  }
+
+  String _joinedLabel(Map<String, dynamic> row) {
+    final createdAt = DateTime.tryParse(row['created_at'] as String? ?? '');
+    if (createdAt == null) return 'PageClock friend';
+    return 'Profile created ${MaterialLocalizations.of(context).formatMediumDate(createdAt.toLocal())}';
+  }
+
+  String _initial(String name) {
+    final trimmed = name.trim();
+    return trimmed.isEmpty ? '?' : String.fromCharCode(trimmed.runes.first).toUpperCase();
+  }
+
+  Future<void> _copyFriendCode(String code) async {
+    if (code.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Friend ID copied')));
+  }
+
+  void _openChat(String name) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => FriendChatScreen(friendId: widget.friendId, name: name)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Friend profile')),
+      appBar: AppBar(
+        title: const Text('Friend profile'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh profile',
+            onPressed: () => setState(_reload),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: FutureBuilder<Map<String, dynamic>?>(
         future: profile,
         builder: (context, snapshot) {
@@ -392,93 +454,452 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError || snapshot.data == null) {
-            return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('Unable to load this friend profile.'),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => setState(_reload),
-                icon: const Icon(Icons.refresh), label: const Text('Retry')),
-            ]));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.person_off_outlined, size: 42,
+                      color: colors.onSurfaceVariant),
+                    const SizedBox(height: 12),
+                    const Text('This friend profile is unavailable.'),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => setState(_reload),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry')),
+                  ],
+                ),
+              ),
+            );
           }
+
           final row = snapshot.data!;
           final name = row['display_name'] as String? ?? 'PageClock friend';
           final code = row['friend_code'] as String? ?? '';
-          final activity = _activity(row);
-          return ListView(padding: const EdgeInsets.all(20), children: [
-            const SizedBox(height: 12),
-            Center(child: CircleAvatar(
-              radius: 52,
-              backgroundColor: colors.primaryContainer,
-              child: (row['avatar_url'] as String? ?? '').startsWith('https://')
-                  ? ClipOval(
-                      child: Image.network(
-                        row['avatar_url'] as String,
-                        width: 104,
-                        height: 104,
-                        fit: BoxFit.cover,
-                        webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                        errorBuilder: (_, __, ___) => Icon(
-                          Icons.person_outline,
-                          size: 58,
-                          color: colors.onPrimaryContainer,
-                        ),
-                      ),
-                    )
-                  : Icon(Icons.person_outline, size: 58,
-                      color: colors.onPrimaryContainer),
-            )),
-            const SizedBox(height: 12),
-            Text('Profile photo',textAlign:TextAlign.center,style:theme.textTheme.labelMedium),
-            const SizedBox(height: 16),
-            Text(name, textAlign: TextAlign.center,
-              style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Center(child: Chip(
-              avatar: Icon(activity == 'Online' ? Icons.circle : Icons.schedule,
-                size: 14, color: activity == 'Online' ? colors.primary : colors.onSurfaceVariant),
-              label: Text(activity),
-            )),
-            const SizedBox(height: 24),
-            if ((row['focus_label'] as String? ?? '').isNotEmpty)
-              Card(child:ListTile(
-                leading:const Icon(Icons.track_changes_outlined),
-                title:const Text('Currently focusing on'),
-                subtitle:Text(row['focus_label'] as String),
-              )),
-            if (row['show_achievements'] == true)
-              Card(child:const ListTile(
-                leading:Icon(Icons.emoji_events_outlined),
-                title:Text('Achievements'),
-                subtitle:Text('No verified achievements to display yet.'),
-              )),
-            Card(child: Column(children: [
-              ListTile(
-                leading: const Icon(Icons.badge_outlined),
-                title: const Text('Friend ID'),
-                subtitle: SelectableText(code),
-                trailing: IconButton(
-                  tooltip: 'Copy Friend ID',
-                  icon: const Icon(Icons.copy_outlined),
-                  onPressed: code.isEmpty ? null : () {
-                    Clipboard.setData(ClipboardData(text: code));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Friend ID copied')));
-                  },
+          final activityLabel = _activityLabel(row);
+          final weeklyActivity = row['weekly_activity'] as FriendWeeklyActivity?;
+
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 580;
+              final crossAxisCount = wide ? 3 : 2;
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: RefreshIndicator(
+                    onRefresh: () async {
+                      final next = _loadProfile();
+                      setState(() => profile = next);
+                      await next;
+                    },
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        wide ? 24 : 16, 16, wide ? 24 : 16, 28),
+                      children: [
+                        _profileHero(
+                          context,
+                          row: row,
+                          name: name,
+                          activityLabel: activityLabel),
+                        const SizedBox(height: 22),
+                        _sectionTitle(context, 'Statistics',
+                          trailing: 'Last 7 days'),
+                        const SizedBox(height: 10),
+                        _statistics(context, weeklyActivity, crossAxisCount),
+                        if ((row['focus_label'] as String? ?? '').trim().isNotEmpty) ...[
+                          const SizedBox(height: 22),
+                          _sectionTitle(context, 'Currently focusing on'),
+                          const SizedBox(height: 10),
+                          _focusCard(context, row['focus_label'] as String),
+                        ],
+                        if (row['show_achievements'] == true) ...[
+                          const SizedBox(height: 22),
+                          _sectionTitle(context, 'Achievements'),
+                          const SizedBox(height: 10),
+                          _achievementsCard(context),
+                        ],
+                        const SizedBox(height: 22),
+                        _sectionTitle(context, 'Friendship'),
+                        const SizedBox(height: 10),
+                        _friendshipCard(context, row, code),
+                        const SizedBox(height: 18),
+                        _privacyNote(context),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _profileHero(
+    BuildContext context, {
+    required Map<String, dynamic> row,
+    required String name,
+    required String activityLabel,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final avatarUrl = row['avatar_url'] as String? ?? '';
+    final safeAvatar = avatarUrl.startsWith('https://');
+
+    return Card(
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 126,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [colors.primary, colors.tertiary, colors.secondary],
                 ),
               ),
-              const Divider(height: 1),
-              const ListTile(
-                leading: Icon(Icons.lock_outline),
-                title: Text('Privacy'),
-                subtitle: Text('Activity is shown only when your friend allows it.'),
+              child: Stack(
+                children: [
+                  Positioned(
+                    right: -10,
+                    top: -24,
+                    child: Icon(Icons.auto_stories_rounded, size: 154,
+                      color: colors.onPrimary.withValues(alpha: 0.10)),
+                  ),
+                  Positioned(
+                    right: 28,
+                    bottom: 14,
+                    child: Icon(Icons.schedule_rounded, size: 34,
+                      color: colors.onPrimary.withValues(alpha: 0.24)),
+                  ),
+                  Positioned(
+                    left: 22,
+                    top: 18,
+                    child: Text('PAGECLOCK',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onPrimary.withValues(alpha: 0.78),
+                        letterSpacing: 2.1,
+                        fontWeight: FontWeight.w700)),
+                  ),
+                ],
               ),
-            ])),
-            const SizedBox(height: 12),
-            Text('Profile details are shared according to your friend’s privacy settings.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
-          ]);
-        },
+            ),
+          ),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(126, 12, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Text('PageClock friend',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant)),
+                    const SizedBox(height: 8),
+                    _statusPill(context, activityLabel),
+                  ],
+                ),
+              ),
+              Positioned(
+                left: 18,
+                top: -42,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: colors.primary, width: 2.4),
+                    boxShadow: [
+                      BoxShadow(color: colors.shadow.withValues(alpha: 0.16),
+                        blurRadius: 12, offset: const Offset(0, 4)),
+                    ],
+                  ),
+                  child: CircleAvatar(
+                    radius: 40,
+                    backgroundColor: colors.primaryContainer,
+                    child: safeAvatar
+                      ? ClipOval(
+                          child: Image.network(
+                            avatarUrl,
+                            width: 80,
+                            height: 80,
+                            fit: BoxFit.cover,
+                            webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                            errorBuilder: (_, __, ___) => _avatarFallback(context, name),
+                          ),
+                        )
+                      : _avatarFallback(context, name),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => _openChat(name),
+                icon: const Icon(Icons.chat_bubble_outline_rounded),
+                label: const Text('Message'),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _avatarFallback(BuildContext context, String name) {
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Text(_initial(name),
+        style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+          color: colors.onPrimaryContainer, fontWeight: FontWeight.w800)),
+    );
+  }
+
+  Widget _statusPill(BuildContext context, String label) {
+    final colors = Theme.of(context).colorScheme;
+    final online = label == 'Online';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(30)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(online ? Icons.circle : Icons.schedule_rounded, size: 10,
+            color: online ? colors.primary : colors.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall)),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionTitle(BuildContext context, String title, {String? trailing}) {
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(title,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800))),
+        if (trailing != null)
+          Text(trailing,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: colors.onSurfaceVariant)),
+      ],
+    );
+  }
+
+  Widget _statistics(
+    BuildContext context,
+    FriendWeeklyActivity? activity,
+    int crossAxisCount,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    if (activity == null) {
+      return Card(
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: colors.outlineVariant)),
+        child: ListTile(
+          leading: CircleAvatar(
+            backgroundColor: colors.surfaceContainerHighest,
+            child: Icon(Icons.lock_outline, color: colors.onSurfaceVariant)),
+          title: const Text('Activity not shared'),
+          subtitle: const Text(
+            'Your friend can choose to share weekly totals. '
+            'Private sessions, reading titles and notes stay private.'),
+        ),
+      );
+    }
+
+    final metrics = [
+      _MetricData(label: 'Focus time', value: activity.focusTimeLabel,
+        icon: Icons.timer_outlined, color: colors.primary),
+      _MetricData(label: 'Sessions', value: '${activity.sessionCount}',
+        icon: Icons.auto_stories_outlined, color: colors.tertiary),
+      _MetricData(label: 'Active days', value: '${activity.activeDays}/7',
+        icon: Icons.calendar_today_outlined, color: colors.secondary),
+    ];
+
+    return GridView.count(
+      crossAxisCount: crossAxisCount,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      crossAxisSpacing: 10,
+      mainAxisSpacing: 10,
+      childAspectRatio: crossAxisCount == 3 ? 1.45 : 1.35,
+      children: metrics.map((metric) => _MetricCard(metric: metric)).toList(),
+    );
+  }
+
+  Widget _focusCard(BuildContext context, String focusLabel) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: colors.primaryContainer,
+          child: Icon(Icons.track_changes_rounded, color: colors.onPrimaryContainer)),
+        title: Text(focusLabel),
+        subtitle: const Text('Shared current focus'),
+      ),
+    );
+  }
+
+  Widget _achievementsCard(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: colors.tertiaryContainer,
+          child: Icon(Icons.emoji_events_rounded, color: colors.onTertiaryContainer)),
+        title: const Text('Achievement sharing enabled'),
+        subtitle: const Text(
+          'Verified badges will appear here when PageClock achievements are available.'),
+      ),
+    );
+  }
+
+  Widget _friendshipCard(
+    BuildContext context,
+    Map<String, dynamic> row,
+    String code,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant)),
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.badge_outlined),
+            title: const Text('Friend ID'),
+            subtitle: SelectableText(code.isEmpty ? 'Unavailable' : code),
+            trailing: IconButton(
+              tooltip: 'Copy Friend ID',
+              icon: const Icon(Icons.copy_outlined),
+              onPressed: code.isEmpty ? null : () => _copyFriendCode(code)),
+          ),
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          ListTile(
+            leading: const Icon(Icons.calendar_month_outlined),
+            title: const Text('Friend profile'),
+            subtitle: Text(_joinedLabel(row)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _privacyNote(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.58),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.outlineVariant)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.shield_outlined, color: colors.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Profile details are shared according to your friend’s privacy settings. '
+              'Personal reading notes and session details are never shown here.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricData {
+  const _MetricData({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color color;
+}
+
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({required this.metric});
+  final _MetricData metric;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant)),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(metric.icon, color: metric.color, size: 22),
+            const SizedBox(height: 8),
+            Text(metric.value, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800)),
+            const SizedBox(height: 2),
+            Text(metric.label, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant)),
+          ],
+        ),
       ),
     );
   }

@@ -320,15 +320,31 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest")"
           LATEST_TAG="$(jq -r '.tag_name // empty' <<< "$LATEST_JSON")"
-          LATEST_APK_NAME="PageClock-$LATEST_TAG.apk"
-          LATEST_SHA_NAME="$LATEST_APK_NAME.sha256"
-          LATEST_APK_URL="$(jq -r --arg name "$LATEST_APK_NAME" '[.assets[]? | select(.name == $name and .state == "uploaded")] | first | .browser_download_url // empty' <<< "$LATEST_JSON")"
-          LATEST_SHA_URL="$(jq -r --arg name "$LATEST_SHA_NAME" '[.assets[]? | select(.name == $name and .state == "uploaded")] | first | .browser_download_url // empty' <<< "$LATEST_JSON")"
-          LATEST_APK_DIGEST="$(jq -r --arg name "$LATEST_APK_NAME" '[.assets[]? | select(.name == $name)] | first | .digest // empty' <<< "$LATEST_JSON")"
-          if [[ -z "$LATEST_TAG" || -z "$LATEST_APK_URL" || -z "$LATEST_SHA_URL" ]]; then
-            echo "::error::Latest stable release is missing its exact APK or SHA-256 sidecar."
+          LATEST_PUBLISHED_AT="$(jq -r '.published_at // empty' <<< "$LATEST_JSON")"
+          if [[ -z "$LATEST_TAG" || -z "$LATEST_PUBLISHED_AT" ]]; then
+            echo "::error::Unable to identify the latest stable release tag and publication date."
             exit 1
           fi
+
+          # A previous failed workflow left v1.0.2+502 as the latest stable release
+          # without APK assets. Keep its tag as the monotonic version floor, but use
+          # the newest earlier stable release with a verified APK/checksum pair for
+          # signer and application-ID continuity.
+          RELEASES_JSON="$RUNNER_TEMP/pageclock-releases.json"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --output "$RELEASES_JSON"
+          COMPLETE_BASELINE="$(bash scripts/select_latest_complete_release.sh "$RELEASES_JSON" "$LATEST_PUBLISHED_AT")"
+          IFS=$'\t' read -r BASELINE_TAG LATEST_APK_URL LATEST_SHA_URL LATEST_APK_DIGEST <<< "$COMPLETE_BASELINE"
+          LATEST_APK_NAME="PageClock-$BASELINE_TAG.apk"
+          LATEST_SHA_NAME="$LATEST_APK_NAME.sha256"
+          if [[ -z "$BASELINE_TAG" || -z "$LATEST_APK_URL" || -z "$LATEST_SHA_URL" ]]; then
+            echo "::error::No earlier stable release with a valid APK/checksum pair is available for continuity verification."
+            exit 1
+          fi
+          echo "Latest stable version floor: $LATEST_TAG; APK continuity baseline: $BASELINE_TAG."
           ENCODED_TAG="$(jq -rn --arg value "$EXPECTED_TAG" '$value | @uri')"
           RELEASE_STATUS="$(curl --silent --show-error -o "$RUNNER_TEMP/existing-release.json" -w '%{http_code}' \
             -H "Authorization: Bearer $GH_TOKEN" \
@@ -346,6 +362,7 @@ jobs:
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "release_tag=$EXPECTED_TAG" >> "$GITHUB_OUTPUT"
+          echo "baseline_release_tag=$BASELINE_TAG" >> "$GITHUB_OUTPUT"
           echo "latest_apk_url=$LATEST_APK_URL" >> "$GITHUB_OUTPUT"
           echo "latest_apk_name=$LATEST_APK_NAME" >> "$GITHUB_OUTPUT"
           echo "latest_sha_url=$LATEST_SHA_URL" >> "$GITHUB_OUTPUT"

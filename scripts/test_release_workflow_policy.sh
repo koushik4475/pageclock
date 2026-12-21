@@ -23,6 +23,11 @@ if grep -Fq "github.ref == 'refs/heads/main'" "$WORKFLOW"; then
   exit 1
 fi
 
+grep -Fq 'select_latest_complete_release.sh' "$WORKFLOW" || {
+  echo "Release verification must use a previous stable release with a real APK/checksum pair." >&2
+  exit 1
+}
+
 if grep -Fq 'GITHUB_RUN_NUMBER' "$WORKFLOW"; then
   echo "Release versionCode must come from the version tag, not the workflow run number." >&2
   exit 1
@@ -46,4 +51,6 @@ awk '
   }
 ' "$WORKFLOW"
 
-echo "Release workflow policy tests passed: production signing is tag-only."
+bash scripts/test_latest_complete_release.sh
+
+echo "Release workflow policy tests passed: production signing is tag-only and signer continuity uses a complete prior release."
