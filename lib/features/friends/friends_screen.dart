@@ -266,9 +266,38 @@ class _FriendsScreenState extends State<FriendsScreen> {
             final p = profiles[other];
             final last = DateTime.tryParse(p?['last_seen_at'] as String? ?? '');
             final online = p?['show_online']==true && last!=null && DateTime.now().difference(last.toUtc()) < const Duration(seconds:100);
+            final avatarUrl = p?['avatar_url'] as String?;
+            final hasAvatar = avatarUrl != null && avatarUrl.startsWith('https://');
             return ListTile(
-              leading:IconButton(tooltip:'View profile',icon:const Icon(Icons.account_circle_outlined),
-                onPressed:()=>openFriendProfile(context,other)),
+              leading: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => openFriendProfile(context, other),
+                child: Tooltip(
+                  message: 'View profile',
+                  child: CircleAvatar(
+                    radius: 20,
+                    backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                    child: hasAvatar
+                        ? ClipOval(
+                            child: Image.network(
+                              avatarUrl,
+                              width: 40,
+                              height: 40,
+                              fit: BoxFit.cover,
+                              webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                              errorBuilder: (_, __, ___) => Icon(
+                                Icons.account_circle_outlined,
+                                color: Theme.of(context).colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          )
+                        : Icon(
+                            Icons.account_circle_outlined,
+                            color: Theme.of(context).colorScheme.onPrimaryContainer,
+                          ),
+                  ),
+                ),
+              ),
               title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
               subtitle:Text(online ? 'Online' : 'Offline or hidden'),
               trailing:Row(mainAxisSize:MainAxisSize.min,children:[
@@ -380,11 +409,23 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             Center(child: CircleAvatar(
               radius: 52,
               backgroundColor: colors.primaryContainer,
-              foregroundImage: (row['avatar_url'] as String? ?? '').startsWith('https://')
-                ? NetworkImage(row['avatar_url'] as String) : null,
-              onForegroundImageError: (error, stackTrace) {},
-              child: Icon(Icons.person_outline, size: 58,
-                color: colors.onPrimaryContainer),
+              child: (row['avatar_url'] as String? ?? '').startsWith('https://')
+                  ? ClipOval(
+                      child: Image.network(
+                        row['avatar_url'] as String,
+                        width: 104,
+                        height: 104,
+                        fit: BoxFit.cover,
+                        webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                        errorBuilder: (_, __, ___) => Icon(
+                          Icons.person_outline,
+                          size: 58,
+                          color: colors.onPrimaryContainer,
+                        ),
+                      ),
+                    )
+                  : Icon(Icons.person_outline, size: 58,
+                      color: colors.onPrimaryContainer),
             )),
             const SizedBox(height: 12),
             Text('Profile photo',textAlign:TextAlign.center,style:theme.textTheme.labelMedium),

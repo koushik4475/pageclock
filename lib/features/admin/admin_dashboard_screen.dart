@@ -756,10 +756,26 @@ class _Avatar extends StatelessWidget {
   const _Avatar({required this.url, required this.name, required this.radius});
   @override
   Widget build(BuildContext context) {
-    final fallback = CircleAvatar(radius: radius,
-      child: Text((name == null || name!.isEmpty) ? '?' : name!.substring(0,1).toUpperCase()));
-    if (url == null || url!.isEmpty) return fallback;
-    return CircleAvatar(radius: radius, backgroundImage: NetworkImage(url!));
+    final initial =
+        (name == null || name!.isEmpty) ? '?' : name!.substring(0, 1).toUpperCase();
+    final fallback = Text(initial);
+    final trimmed = url?.trim();
+    if (trimmed == null || !trimmed.startsWith('https://')) {
+      return CircleAvatar(radius: radius, child: fallback);
+    }
+    return CircleAvatar(
+      radius: radius,
+      child: ClipOval(
+        child: Image.network(
+          trimmed,
+          width: radius * 2,
+          height: radius * 2,
+          fit: BoxFit.cover,
+          webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      ),
+    );
   }
 }
 

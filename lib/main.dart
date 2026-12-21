@@ -20,12 +20,14 @@ import 'core/settings/app_settings.dart';
 import 'core/sync/sync_coordinator.dart';
 import 'core/theme/theme_provider.dart';
 import 'core/widgets/pageclock_brand_mark.dart';
+import 'features/admin/client_operations.dart';
 import 'features/app_update/app_update_service.dart';
 import 'features/auth/application/auth_controller.dart';
 import 'features/auth/presentation/auth_dialogs.dart';
 import 'features/app_update/update_dialog.dart';
 import 'features/calendar/calendar_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
+import 'features/friends/friends_screen.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
 import 'features/reports/reports_screen.dart';
 import 'features/settings/toggl_settings_screen.dart';
@@ -521,8 +523,26 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                   const SizedBox(height: 14),
                   _buildSidebarItem(0, 'Dashboard', Icons.space_dashboard_rounded, selectedIndex, colors, () => navigate(0)),
                   _buildSidebarItem(1, 'Timer', Icons.timer_outlined, selectedIndex, colors, () => navigate(1)),
+                  if (authUser != null)
+                    _buildSidebarItem(
+                      -1,
+                      'Notifications',
+                      Icons.notifications_outlined,
+                      selectedIndex,
+                      colors,
+                      () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox())),
+                    ),
                   _buildSidebarItem(2, 'Calendar', Icons.calendar_month_outlined, selectedIndex, colors, () => navigate(2)),
                   _buildSidebarItem(3, 'Reports', Icons.insights_outlined, selectedIndex, colors, () => navigate(3)),
+                  if (authUser != null)
+                    _buildSidebarItem(
+                      -2,
+                      'Friends & chat',
+                      Icons.people_outline,
+                      selectedIndex,
+                      colors,
+                      () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FriendsScreen())),
+                    ),
                   _buildSidebarItem(4, 'Settings', Icons.settings_outlined, selectedIndex, colors, () => navigate(4)),
                   const Spacer(),
                   Container(
