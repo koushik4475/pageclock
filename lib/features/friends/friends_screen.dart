@@ -26,6 +26,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Timer? heartbeat;
   bool loading = false;
   String? activeFriend;
+  int _activeTab = 0; // 0 = Friends, 1 = Requests, 2 = Privacy
   bool showFocus = false;
   bool showAchievements = false;
   final focusInput = TextEditingController();
@@ -200,192 +201,607 @@ class _FriendsScreenState extends State<FriendsScreen> {
   @override
   Widget build(BuildContext context) {
     final myId = self?['user_id'] as String?;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Friends & chat'), actions: [
-        IconButton(onPressed: () { setState(() => busy = true); _load(); }, icon: const Icon(Icons.refresh),tooltip:'Refresh'),
-      ]),
-      body: busy ? const Center(child:CircularProgressIndicator()) :
-        FriendsWorkspace(onClose:()=>setState(()=>activeFriend=null),
-        conversation: activeFriend == null
-            ? null
-            : FriendChatScreen(
-                key: ValueKey(activeFriend),
-                friendId: activeFriend!,
-                name: profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
-                avatarUrl: profiles[activeFriend]?['avatar_url'] as String?,
-                isOnline: _isOnline(profiles[activeFriend]),
-                onClose: () => setState(() => activeFriend = null),
-              ),
-        directory:ListView(padding:const EdgeInsets.all(16),children:[
-          if (error != null) Padding(padding:const EdgeInsets.only(bottom:12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
-          if (self != null) Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            const Text('Your Friend ID',style:TextStyle(fontWeight:FontWeight.bold)),
-            const SizedBox(height:8),
-            Row(children:[
-              Expanded(child:SelectableText(self!['friend_code'] as String,style:Theme.of(context).textTheme.headlineSmall)),
-              IconButton(tooltip:'Copy Friend ID',onPressed:()=>Clipboard.setData(ClipboardData(text:self!['friend_code'] as String)),icon:const Icon(Icons.copy)),
-            ]),
-            const Text('Share this ID with someone you trust. Requests need your approval.'),
-            SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('Share my activity with friends'),
-              subtitle: const Text('On by default. Never public; choose individual friends to hide from below.'),
-              value: showOnline,onChanged: (value) {
-                setState(() => showOnline = value);
-                _pulse();
-              }),
-          ]))),
-          const SizedBox(height:18),
-          Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(
-            crossAxisAlignment:CrossAxisAlignment.start, children:[
-              Text('Your focus profile',style:Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height:8),
-              TextField(controller:focusInput,maxLength:100,
-                decoration:const InputDecoration(labelText:'What are you focusing on?',
-                  hintText:'e.g. Reading, deep work, fitness')),
-              SwitchListTile(contentPadding:EdgeInsets.zero,
-                title:const Text('Share current focus with friends'),
-                value:showFocus,onChanged:(v)=>setState(()=>showFocus=v)),
-              SwitchListTile(contentPadding:EdgeInsets.zero,
-                title:const Text('Show achievements to friends'),
-                subtitle:const Text('Off by default. Achievement badges are not available yet.'),
-                value:showAchievements,onChanged:(v)=>setState(()=>showAchievements=v)),
-              Align(alignment:Alignment.centerRight,
-                child:FilledButton(onPressed:_saveFocus,child:const Text('Save profile'))),
-            ]))),
-          const SizedBox(height:18),
-          Text('Find a friend',style:Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height:8),
-          Row(children:[
-            Expanded(child:TextField(controller:search,textCapitalization:TextCapitalization.characters,
-              decoration:const InputDecoration(border:OutlineInputBorder(),labelText:'Friend ID',hintText:'PC-ABCD2345'),onSubmitted:(_)=>_find())),
-            const SizedBox(width:8),
-            FilledButton(onPressed:_find,child:const Text('Search')),
-          ]),
-          if (found != null) ListTile(
-            title:Text(found!['display_name'] as String),
-            subtitle:Text(found!['friend_code'] as String),
-            trailing:FilledButton(onPressed:_request,child:const Text('Add friend')),
-          ),
-          const SizedBox(height:22),
-          if (links.any((r)=>r['status']=='pending')) Text('Friend requests',style:Theme.of(context).textTheme.titleLarge),
-          ...links.where((r)=>r['status']=='pending').map((r){
-            final incoming = r['requester'] != myId;
-            final other = r['user_a']==myId ? r['user_b'] as String : r['user_a'] as String;
-            return ListTile(
-              leading:const Icon(Icons.person_add_outlined),
-              title:Text(incoming ? 'Incoming request' : 'Request sent'),
-              subtitle:Text(incoming ? 'A PageClock reader wants to connect.' : 'Waiting for approval'),
-              trailing:incoming ? Wrap(spacing:2,children:[
-                IconButton(tooltip:'Decline',onPressed:()=>_respond(other,false),icon:const Icon(Icons.close)),
-                IconButton(tooltip:'Accept',onPressed:()=>_respond(other,true),icon:const Icon(Icons.check)),
-              ]) : null,
-            );
-          }),
-          const SizedBox(height:16),
-          Text('Your friends',style:Theme.of(context).textTheme.titleLarge),
-          if (!links.any((r)=>r['status']=='accepted')) const Padding(padding:EdgeInsets.all(12),child:Text('No friends yet. Search by Friend ID to connect.')),
-          ...links.where((r)=>r['status']=='accepted').map((r){
-            final other = r['user_a']==myId ? r['user_b'] as String : r['user_a'] as String;
-            final p = profiles[other];
-            final online = _isOnline(p);
-            final avatarUrl = p?['avatar_url'] as String?;
-            final hasAvatar = avatarUrl != null && avatarUrl.startsWith('https://');
-            return ListTile(
-              leading: InkWell(
-                borderRadius: BorderRadius.circular(22),
-                onTap: () => openFriendProfile(context, other),
-                child: Tooltip(
-                  message: 'View profile',
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      CircleAvatar(
-                        radius: 21,
-                        backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                        child: hasAvatar
-                            ? ClipOval(
-                                child: Image.network(
-                                  avatarUrl,
-                                  width: 42,
-                                  height: 42,
-                                  fit: BoxFit.cover,
-                                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                                  errorBuilder: (_, __, ___) => Text(
-                                    _avatarInitials(p?['display_name'] as String? ?? 'F'),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : Text(
-                                _avatarInitials(p?['display_name'] as String? ?? 'F'),
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: Theme.of(context).colorScheme.onPrimaryContainer,
-                                ),
-                              ),
-                      ),
-                      if (online)
-                        Positioned(
-                          right: -1,
-                          bottom: -1,
-                          child: Container(
-                            width: 13,
-                            height: 13,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF58CC02),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Theme.of(context).scaffoldBackgroundColor,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+    final myCode = self?['friend_code'] as String?;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF0D1117) : Theme.of(context).scaffoldBackgroundColor;
+    final surface = isDark ? const Color(0xFF161B22) : Theme.of(context).colorScheme.surfaceContainerLow;
+    final hairline = isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.outlineVariant;
+    final textPrimary = isDark ? const Color(0xFFE6EDF3) : Theme.of(context).colorScheme.onSurface;
+    final muted = isDark ? const Color(0xFF8B949E) : Theme.of(context).colorScheme.onSurfaceVariant;
+    const onlineGreen = Color(0xFF3FB950);
+    const accent = Color(0xFF2F81F7);
+
+    final pendingLinks = links.where((r) => r['status'] == 'pending').toList();
+    final acceptedLinks = links.where((r) => r['status'] == 'accepted').toList()
+      ..sort((a, b) {
+        final idA = a['user_a'] == myId ? a['user_b'] as String : a['user_a'] as String;
+        final idB = b['user_a'] == myId ? b['user_b'] as String : b['user_a'] as String;
+        final onA = _isOnline(profiles[idA]) ? 0 : 1;
+        final onB = _isOnline(profiles[idB]) ? 0 : 1;
+        return onA.compareTo(onB);
+      });
+
+    Widget buildSegmentedTabs() {
+      final labels = [
+        'Friends',
+        pendingLinks.isEmpty ? 'Requests' : 'Requests (${pendingLinks.length})',
+        'Privacy',
+      ];
+      return Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: hairline),
+        ),
+        child: Row(
+          children: List.generate(labels.length, (i) {
+            final selected = _activeTab == i;
+            return Expanded(
+              child: GestureDetector(
+                onTap: () => setState(() => _activeTab = i),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: selected ? (isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.surface) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                    border: selected ? Border.all(color: hairline) : null,
+                  ),
+                  child: Text(
+                    labels[i],
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? textPrimary : muted,
+                      letterSpacing: -0.2,
+                    ),
                   ),
                 ),
               ),
-              title: Text(
-                p?['display_name'] as String? ?? 'PageClock friend',
-                style: const TextStyle(fontWeight: FontWeight.w700),
+            );
+          }),
+        ),
+      );
+    }
+
+    Widget buildFriendsTab() {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Floating search bar
+          Container(
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: hairline),
+            ),
+            padding: const EdgeInsets.fromLTRB(12, 2, 6, 2),
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, size: 18, color: muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: search,
+                    textCapitalization: TextCapitalization.characters,
+                    style: TextStyle(fontSize: 14, color: textPrimary),
+                    decoration: InputDecoration(
+                      hintText: 'Find by Friend ID (PC-ABCD2345)',
+                      hintStyle: TextStyle(fontSize: 13, color: muted),
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
+                    onSubmitted: (_) => _find(),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _find,
+                  style: TextButton.styleFrom(
+                    backgroundColor: accent.withOpacity(.14),
+                    foregroundColor: accent,
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: const Text('Find', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
+          if (found != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: accent.withOpacity(.4)),
               ),
-              subtitle: Row(
+              child: Row(
                 children: [
-                  if (online) ...[
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF58CC02),
-                        shape: BoxShape.circle,
-                      ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          found!['display_name'] as String,
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+                        ),
+                        Text(
+                          found!['friend_code'] as String,
+                          style: TextStyle(fontSize: 12, color: muted),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 5),
-                  ],
-                  Text(
-                    online ? 'Online' : 'Offline or hidden',
-                    style: TextStyle(
-                      color: online ? const Color(0xFF58CC02) : null,
-                      fontWeight: online ? FontWeight.w700 : null,
+                  ),
+                  FilledButton(
+                    onPressed: _request,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
+                    child: const Text('Add', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                   ),
                 ],
               ),
-              trailing:Row(mainAxisSize:MainAxisSize.min,children:[
-                IconButton(tooltip:hiddenPresence.contains(other)?'Allow this friend to see activity':'Hide activity from this friend',
-                  icon:Icon(hiddenPresence.contains(other)?Icons.visibility_off_outlined:Icons.visibility_outlined),
-                  onPressed:()=>_setPresenceForFriend(other,hiddenPresence.contains(other))),
-                IconButton(tooltip:'Remove friend',icon:const Icon(Icons.person_remove_outlined),onPressed:()=>_removeFriend(other)),
-              ]),
-              selected:activeFriend==other,
-              selectedTileColor:Theme.of(context).colorScheme.secondaryContainer,
-              shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12)),
-              onTap:()=>setState(()=>activeFriend=other),
-            );
-          }),
-        ])),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            'YOUR FRIENDS · ${acceptedLinks.length}',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: muted,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (acceptedLinks.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: hairline),
+              ),
+              child: Text(
+                'No friends yet. Search by Friend ID above to connect.',
+                style: TextStyle(fontSize: 13, color: muted),
+              ),
+            )
+          else
+            Container(
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: hairline),
+              ),
+              child: Column(
+                children: [
+                  for (int i = 0; i < acceptedLinks.length; i++) ...[
+                    Builder(builder: (_) {
+                      final r = acceptedLinks[i];
+                      final other = r['user_a'] == myId ? r['user_b'] as String : r['user_a'] as String;
+                      final p = profiles[other];
+                      final name = p?['display_name'] as String? ?? 'PageClock friend';
+                      final online = _isOnline(p);
+                      final avatarUrl = p?['avatar_url'] as String?;
+                      final hasAvatar = avatarUrl != null && avatarUrl.startsWith('https://');
+                      final isSelected = activeFriend == other;
+                      final isHidden = hiddenPresence.contains(other);
+                      return Material(
+                        color: isSelected ? accent.withOpacity(.10) : Colors.transparent,
+                        borderRadius: BorderRadius.vertical(
+                          top: i == 0 ? const Radius.circular(14) : Radius.zero,
+                          bottom: i == acceptedLinks.length - 1 ? const Radius.circular(14) : Radius.zero,
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.vertical(
+                            top: i == 0 ? const Radius.circular(14) : Radius.zero,
+                            bottom: i == acceptedLinks.length - 1 ? const Radius.circular(14) : Radius.zero,
+                          ),
+                          onTap: () => setState(() => activeFriend = other),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                            child: Row(
+                              children: [
+                                GestureDetector(
+                                  onTap: () => openFriendProfile(context, other),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 19,
+                                        backgroundColor: isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.primaryContainer,
+                                        child: hasAvatar
+                                            ? ClipOval(
+                                                child: Image.network(
+                                                  avatarUrl,
+                                                  width: 38,
+                                                  height: 38,
+                                                  fit: BoxFit.cover,
+                                                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                                  errorBuilder: (_, __, ___) => Text(
+                                                    _avatarInitials(name),
+                                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
+                                                  ),
+                                                ),
+                                              )
+                                            : Text(
+                                                _avatarInitials(name),
+                                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
+                                              ),
+                                      ),
+                                      if (online)
+                                        Positioned(
+                                          right: -1,
+                                          bottom: -1,
+                                          child: Container(
+                                            width: 11,
+                                            height: 11,
+                                            decoration: BoxDecoration(
+                                              color: onlineGreen,
+                                              shape: BoxShape.circle,
+                                              border: Border.all(color: surface, width: 2),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: textPrimary,
+                                          letterSpacing: -0.2,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        online ? 'Online now' : 'Offline',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: online ? onlineGreen : muted,
+                                          fontWeight: online ? FontWeight.w600 : FontWeight.w400,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'View profile',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.person_outline_rounded, size: 18, color: muted),
+                                  onPressed: () => openFriendProfile(context, other),
+                                ),
+                                IconButton(
+                                  tooltip: isHidden ? 'Show activity to friend' : 'Hide activity from friend',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    isHidden ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                                    size: 18,
+                                    color: muted,
+                                  ),
+                                  onPressed: () => _setPresenceForFriend(other, isHidden),
+                                ),
+                                IconButton(
+                                  tooltip: 'Remove friend',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.close_rounded, size: 18, color: muted),
+                                  onPressed: () => _removeFriend(other),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                    if (i < acceptedLinks.length - 1) Divider(height: 1, thickness: 1, color: hairline),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      );
+    }
+
+    Widget buildRequestsTab() {
+      if (pendingLinks.isEmpty) {
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: hairline),
+          ),
+          child: Column(
+            children: [
+              Icon(Icons.inbox_outlined, size: 28, color: muted),
+              const SizedBox(height: 8),
+              Text('No pending requests', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+              const SizedBox(height: 2),
+              Text('New friend invitations will appear here.', style: TextStyle(fontSize: 12, color: muted)),
+            ],
+          ),
+        );
+      }
+      return Container(
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: hairline),
+        ),
+        child: Column(
+          children: [
+            for (int i = 0; i < pendingLinks.length; i++) ...[
+              Builder(builder: (_) {
+                final r = pendingLinks[i];
+                final incoming = r['requester'] != myId;
+                final other = r['user_a'] == myId ? r['user_b'] as String : r['user_a'] as String;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: accent.withOpacity(.14),
+                        child: Icon(Icons.person_add_outlined, size: 18, color: accent),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              incoming ? 'Incoming request' : 'Request sent',
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary),
+                            ),
+                            Text(
+                              incoming ? 'Wants to connect on PageClock' : 'Waiting for approval',
+                              style: TextStyle(fontSize: 12, color: muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (incoming) ...[
+                        IconButton(
+                          tooltip: 'Decline',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _respond(other, false),
+                          icon: Icon(Icons.close_rounded, color: muted, size: 20),
+                        ),
+                        FilledButton(
+                          onPressed: () => _respond(other, true),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: onlineGreen,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }),
+              if (i < pendingLinks.length - 1) Divider(height: 1, thickness: 1, color: hairline),
+            ],
+          ],
+        ),
+      );
+    }
+
+    Widget buildPrivacyTab() {
+      return Column(
+        children: [
+          if (self != null)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('YOUR FRIEND ID', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.7, color: muted)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          myCode ?? '',
+                          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: textPrimary, letterSpacing: 0.4),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy Friend ID',
+                        icon: Icon(Icons.copy_rounded, size: 18, color: accent),
+                        onPressed: myCode == null ? null : () {
+                          Clipboard.setData(ClipboardData(text: myCode));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Copied $myCode')));
+                        },
+                      ),
+                    ],
+                  ),
+                  Divider(height: 18, color: hairline),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text('Share my activity status', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+                    subtitle: Text('Only visible to accepted friends.', style: TextStyle(fontSize: 12, color: muted)),
+                    value: showOnline,
+                    onChanged: (value) {
+                      setState(() => showOnline = value);
+                      _pulse();
+                    },
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('FOCUS PROFILE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.7, color: muted)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: focusInput,
+                  maxLength: 100,
+                  style: TextStyle(fontSize: 14, color: textPrimary),
+                  decoration: InputDecoration(
+                    hintText: 'What are you focusing on?',
+                    hintStyle: TextStyle(color: muted, fontSize: 13),
+                    filled: true,
+                    fillColor: bg,
+                    counterText: '',
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: hairline),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: hairline),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text('Share current focus', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+                  value: showFocus,
+                  onChanged: (v) => setState(() => showFocus = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text('Show achievements', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+                  value: showAchievements,
+                  onChanged: (v) => setState(() => showAchievements = v),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _saveFocus,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(40),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('Save changes', style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        title: Text(
+          'Friends & chat',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: textPrimary),
+        ),
+        actions: [
+          if (myCode != null && MediaQuery.sizeOf(context).width >= 460)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: myCode));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Copied $myCode')));
+                },
+                icon: Icon(Icons.copy_rounded, size: 14, color: muted),
+                label: Text(myCode, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: muted)),
+                style: TextButton.styleFrom(
+                  backgroundColor: surface,
+                  side: BorderSide(color: hairline),
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+            ),
+          IconButton(
+            onPressed: () {
+              setState(() => busy = true);
+              _load();
+            },
+            icon: Icon(Icons.refresh_rounded, size: 20, color: muted),
+            tooltip: 'Refresh',
+          ),
+        ],
+      ),
+      body: busy
+          ? const Center(child: CircularProgressIndicator())
+          : FriendsWorkspace(
+              onClose: () => setState(() => activeFriend = null),
+              conversation: activeFriend == null
+                  ? null
+                  : FriendChatScreen(
+                      key: ValueKey(activeFriend),
+                      friendId: activeFriend!,
+                      name: profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
+                      avatarUrl: profiles[activeFriend]?['avatar_url'] as String?,
+                      isOnline: _isOnline(profiles[activeFriend]),
+                      onClose: () => setState(() => activeFriend = null),
+                    ),
+              directory: ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Text(error!, style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.error)),
+                    ),
+                  buildSegmentedTabs(),
+                  const SizedBox(height: 14),
+                  if (_activeTab == 0) buildFriendsTab(),
+                  if (_activeTab == 1) buildRequestsTab(),
+                  if (_activeTab == 2) buildPrivacyTab(),
+                ],
+              ),
+            ),
     );
   }
 }
