@@ -179,6 +179,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
     }
   }
 
+  bool _isOnline(Map<String, dynamic>? p) {
+    if (p == null || p['show_online'] != true) return false;
+    final last = DateTime.tryParse(p['last_seen_at'] as String? ?? '');
+    if (last == null) return false;
+    final diff = DateTime.now().toUtc().difference(last.toUtc());
+    return !diff.isNegative && diff < const Duration(seconds: 150);
+  }
+
+  String _avatarInitials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
   @override
   void dispose() { heartbeat?.cancel(); search.dispose(); focusInput.dispose(); super.dispose(); }
 
@@ -191,9 +206,16 @@ class _FriendsScreenState extends State<FriendsScreen> {
       ]),
       body: busy ? const Center(child:CircularProgressIndicator()) :
         FriendsWorkspace(onClose:()=>setState(()=>activeFriend=null),
-        conversation:activeFriend == null ? null : FriendChatScreen(key:ValueKey(activeFriend),
-          friendId:activeFriend!,name:profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
-          onClose:()=>setState(()=>activeFriend=null)),
+        conversation: activeFriend == null
+            ? null
+            : FriendChatScreen(
+                key: ValueKey(activeFriend),
+                friendId: activeFriend!,
+                name: profiles[activeFriend]?['display_name'] as String? ?? 'Friend',
+                avatarUrl: profiles[activeFriend]?['avatar_url'] as String?,
+                isOnline: _isOnline(profiles[activeFriend]),
+                onClose: () => setState(() => activeFriend = null),
+              ),
         directory:ListView(padding:const EdgeInsets.all(16),children:[
           if (error != null) Padding(padding:const EdgeInsets.only(bottom:12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
           if (self != null) Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -264,42 +286,93 @@ class _FriendsScreenState extends State<FriendsScreen> {
           ...links.where((r)=>r['status']=='accepted').map((r){
             final other = r['user_a']==myId ? r['user_b'] as String : r['user_a'] as String;
             final p = profiles[other];
-            final last = DateTime.tryParse(p?['last_seen_at'] as String? ?? '');
-            final online = p?['show_online']==true && last!=null && DateTime.now().difference(last.toUtc()) < const Duration(seconds:100);
+            final online = _isOnline(p);
             final avatarUrl = p?['avatar_url'] as String?;
             final hasAvatar = avatarUrl != null && avatarUrl.startsWith('https://');
             return ListTile(
               leading: InkWell(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(22),
                 onTap: () => openFriendProfile(context, other),
                 child: Tooltip(
                   message: 'View profile',
-                  child: CircleAvatar(
-                    radius: 20,
-                    backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                    child: hasAvatar
-                        ? ClipOval(
-                            child: Image.network(
-                              avatarUrl,
-                              width: 40,
-                              height: 40,
-                              fit: BoxFit.cover,
-                              webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                              errorBuilder: (_, __, ___) => Icon(
-                                Icons.account_circle_outlined,
-                                color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 21,
+                        backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                        child: hasAvatar
+                            ? ClipOval(
+                                child: Image.network(
+                                  avatarUrl,
+                                  width: 42,
+                                  height: 42,
+                                  fit: BoxFit.cover,
+                                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                  errorBuilder: (_, __, ___) => Text(
+                                    _avatarInitials(p?['display_name'] as String? ?? 'F'),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : Text(
+                                _avatarInitials(p?['display_name'] as String? ?? 'F'),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                      ),
+                      if (online)
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            width: 13,
+                            height: 13,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF58CC02),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Theme.of(context).scaffoldBackgroundColor,
+                                width: 2,
                               ),
                             ),
-                          )
-                        : Icon(
-                            Icons.account_circle_outlined,
-                            color: Theme.of(context).colorScheme.onPrimaryContainer,
                           ),
+                        ),
+                    ],
                   ),
                 ),
               ),
-              title:Text(p?['display_name'] as String? ?? 'PageClock friend'),
-              subtitle:Text(online ? 'Online' : 'Offline or hidden'),
+              title: Text(
+                p?['display_name'] as String? ?? 'PageClock friend',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: Row(
+                children: [
+                  if (online) ...[
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF58CC02),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Text(
+                    online ? 'Online' : 'Offline or hidden',
+                    style: TextStyle(
+                      color: online ? const Color(0xFF58CC02) : null,
+                      fontWeight: online ? FontWeight.w700 : null,
+                    ),
+                  ),
+                ],
+              ),
               trailing:Row(mainAxisSize:MainAxisSize.min,children:[
                 IconButton(tooltip:hiddenPresence.contains(other)?'Allow this friend to see activity':'Hide activity from this friend',
                   icon:Icon(hiddenPresence.contains(other)?Icons.visibility_off_outlined:Icons.visibility_outlined),
@@ -379,12 +452,26 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     return 'Last seen ${MaterialLocalizations.of(context).formatMediumDate(seen.toLocal())} at $local';
   }
 
+  String _initials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF131F24) : theme.scaffoldBackgroundColor;
+    final cardBorder = isDark ? const Color(0xFF37464F) : theme.colorScheme.outline;
+    final muted = isDark ? const Color(0xFF9FB2BC) : theme.colorScheme.onSurfaceVariant;
+    final textPrimary = isDark ? Colors.white : theme.colorScheme.onSurface;
+    const accentBlue = Color(0xFF49C0F8);
+    const heroBlue = Color(0xFF1C75BC);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Friend profile')),
+      backgroundColor: bg,
       body: FutureBuilder<Map<String, dynamic>?>(
         future: profile,
         builder: (context, snapshot) {
@@ -392,102 +479,502 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError || snapshot.data == null) {
-            return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('Unable to load this friend profile.'),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => setState(_reload),
-                icon: const Icon(Icons.refresh), label: const Text('Retry')),
-            ]));
+            return SafeArea(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Unable to load this friend profile.', style: TextStyle(color: textPrimary)),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => setState(_reload),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            );
           }
           final row = snapshot.data!;
           final name = row['display_name'] as String? ?? 'PageClock friend';
           final code = row['friend_code'] as String? ?? '';
           final activity = _activity(row);
-          return ListView(padding: const EdgeInsets.all(20), children: [
-            const SizedBox(height: 12),
-            Center(child: CircleAvatar(
-              radius: 52,
-              backgroundColor: colors.primaryContainer,
-              child: (row['avatar_url'] as String? ?? '').startsWith('https://')
-                  ? ClipOval(
-                      child: Image.network(
-                        row['avatar_url'] as String,
-                        width: 104,
-                        height: 104,
-                        fit: BoxFit.cover,
-                        webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                        errorBuilder: (_, __, ___) => Icon(
-                          Icons.person_outline,
-                          size: 58,
-                          color: colors.onPrimaryContainer,
+          final isOnline = activity == 'Online';
+          final focusLabel = (row['focus_label'] as String? ?? '').trim();
+          final avatarUrl = (row['avatar_url'] as String? ?? '').trim();
+          final hasAvatar = avatarUrl.startsWith('https://');
+          final showAchievements = row['show_achievements'] == true;
+
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 36),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ── Top Hero Banner ────────────────────────────────
+                    Container(
+                      width: double.infinity,
+                      height: 210,
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF2166C2), heroBlue],
                         ),
                       ),
-                    )
-                  : Icon(Icons.person_outline, size: 58,
-                      color: colors.onPrimaryContainer),
-            )),
-            const SizedBox(height: 12),
-            Text('Profile photo',textAlign:TextAlign.center,style:theme.textTheme.labelMedium),
-            const SizedBox(height: 16),
-            Text(name, textAlign: TextAlign.center,
-              style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Center(child: Chip(
-              avatar: Icon(activity == 'Online' ? Icons.circle : Icons.schedule,
-                size: 14, color: activity == 'Online' ? colors.primary : colors.onSurfaceVariant),
-              label: Text(activity),
-            )),
-            const SizedBox(height: 24),
-            if ((row['focus_label'] as String? ?? '').isNotEmpty)
-              Card(child:ListTile(
-                leading:const Icon(Icons.track_changes_outlined),
-                title:const Text('Currently focusing on'),
-                subtitle:Text(row['focus_label'] as String),
-              )),
-            if (row['show_achievements'] == true)
-              Card(child:const ListTile(
-                leading:Icon(Icons.emoji_events_outlined),
-                title:Text('Achievements'),
-                subtitle:Text('No verified achievements to display yet.'),
-              )),
-            Card(child: Column(children: [
-              ListTile(
-                leading: const Icon(Icons.badge_outlined),
-                title: const Text('Friend ID'),
-                subtitle: SelectableText(code),
-                trailing: IconButton(
-                  tooltip: 'Copy Friend ID',
-                  icon: const Icon(Icons.copy_outlined),
-                  onPressed: code.isEmpty ? null : () {
-                    Clipboard.setData(ClipboardData(text: code));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Friend ID copied')));
-                  },
+                      child: SafeArea(
+                        bottom: false,
+                        child: Stack(
+                          children: [
+                            Positioned(
+                              left: 8,
+                              top: 6,
+                              child: IconButton(
+                                tooltip: 'Back',
+                                onPressed: () => Navigator.of(context).maybePop(),
+                                icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                              ),
+                            ),
+                            Positioned(
+                              right: 8,
+                              top: 6,
+                              child: IconButton(
+                                tooltip: 'Refresh profile',
+                                onPressed: () => setState(_reload),
+                                icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.bottomCenter,
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 18),
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    Container(
+                                      width: 112,
+                                      height: 112,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: Colors.white.withOpacity(.18),
+                                        border: Border.all(color: Colors.white, width: 4),
+                                      ),
+                                      child: ClipOval(
+                                        child: hasAvatar
+                                            ? Image.network(
+                                                avatarUrl,
+                                                width: 104,
+                                                height: 104,
+                                                fit: BoxFit.cover,
+                                                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                                errorBuilder: (_, __, ___) => Center(
+                                                  child: Text(
+                                                    _initials(name),
+                                                    style: const TextStyle(
+                                                      fontSize: 36,
+                                                      fontWeight: FontWeight.w900,
+                                                      color: Colors.white,
+                                                    ),
+                                                  ),
+                                                ),
+                                              )
+                                            : Center(
+                                                child: Text(
+                                                  _initials(name),
+                                                  style: const TextStyle(
+                                                    fontSize: 36,
+                                                    fontWeight: FontWeight.w900,
+                                                    color: Colors.white,
+                                                  ),
+                                                ),
+                                              ),
+                                      ),
+                                    ),
+                                    if (isOnline)
+                                      Positioned(
+                                        right: 4,
+                                        bottom: 4,
+                                        child: Container(
+                                          width: 22,
+                                          height: 22,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF58CC02),
+                                            shape: BoxShape.circle,
+                                            border: Border.all(color: Colors.white, width: 3),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // ── Identity & Actions ─────────────────────────────
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  style: TextStyle(
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.w900,
+                                    color: textPrimary,
+                                    letterSpacing: -0.5,
+                                  ),
+                                ),
+                              ),
+                              if (code.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: cardBorder.withOpacity(.35),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: cardBorder),
+                                  ),
+                                  child: Text(
+                                    code,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: textPrimary,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Icon(
+                                isOnline ? Icons.circle : Icons.schedule_rounded,
+                                size: 12,
+                                color: isOnline ? const Color(0xFF58CC02) : muted,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  activity,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: isOnline ? const Color(0xFF58CC02) : muted,
+                                    fontWeight: isOnline ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => FriendChatScreen(
+                                        friendId: widget.friendId,
+                                        name: name,
+                                        avatarUrl: hasAvatar ? avatarUrl : null,
+                                        isOnline: isOnline,
+                                        onClose: () => Navigator.of(context).maybePop(),
+                                      ),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.chat_bubble_outline_rounded, color: accentBlue),
+                                  label: const Text(
+                                    'MESSAGE',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.6,
+                                      color: accentBlue,
+                                    ),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size.fromHeight(48),
+                                    side: BorderSide(color: cardBorder, width: 2),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              OutlinedButton(
+                                onPressed: code.isEmpty
+                                    ? null
+                                    : () {
+                                        Clipboard.setData(ClipboardData(text: code));
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Copied Friend ID: $code')),
+                                        );
+                                      },
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(52, 48),
+                                  padding: EdgeInsets.zero,
+                                  side: BorderSide(color: cardBorder, width: 2),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                child: const Icon(Icons.ios_share_rounded, color: accentBlue),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 20),
+                    Divider(height: 1, color: cardBorder),
+                    const SizedBox(height: 20),
+
+                    // ── Overview 2x2 Grid ──────────────────────────────
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Overview',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _FriendStatTile(
+                                  icon: Icons.circle,
+                                  iconColor: isOnline ? const Color(0xFF58CC02) : muted,
+                                  value: isOnline ? 'Online' : 'Offline',
+                                  label: 'Activity',
+                                  borderColor: cardBorder,
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _FriendStatTile(
+                                  icon: Icons.badge_outlined,
+                                  iconColor: const Color(0xFF49C0F8),
+                                  value: code.isEmpty ? '—' : code,
+                                  label: 'Friend ID',
+                                  borderColor: cardBorder,
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _FriendStatTile(
+                                  icon: Icons.track_changes_rounded,
+                                  iconColor: const Color(0xFFFF9600),
+                                  value: focusLabel.isEmpty ? 'Hidden' : focusLabel,
+                                  label: 'Focusing on',
+                                  borderColor: cardBorder,
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _FriendStatTile(
+                                  icon: Icons.lock_outline_rounded,
+                                  iconColor: const Color(0xFFCE82FF),
+                                  value: 'Private',
+                                  label: 'Friends only',
+                                  borderColor: cardBorder,
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 26),
+
+                    // ── Achievements ───────────────────────────────────
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Achievements',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: cardBorder, width: 1.5),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 56,
+                                  height: 64,
+                                  decoration: BoxDecoration(
+                                    color: showAchievements
+                                        ? const Color(0xFF2B70C9)
+                                        : cardBorder.withOpacity(.5),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    showAchievements
+                                        ? Icons.emoji_events_rounded
+                                        : Icons.visibility_off_outlined,
+                                    color: showAchievements
+                                        ? const Color(0xFFFFC800)
+                                        : muted,
+                                    size: 28,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        showAchievements
+                                            ? 'Achievements enabled'
+                                            : 'Achievements hidden',
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w900,
+                                          color: textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        showAchievements
+                                            ? 'No verified friend badges shared yet.'
+                                            : 'Your friend keeps achievement badges private.',
+                                        style: TextStyle(fontSize: 13, color: muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const Divider(height: 1),
-              const ListTile(
-                leading: Icon(Icons.lock_outline),
-                title: Text('Privacy'),
-                subtitle: Text('Activity is shown only when your friend allows it.'),
-              ),
-            ])),
-            const SizedBox(height: 12),
-            Text('Profile details are shared according to your friend’s privacy settings.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
-          ]);
+            ),
+          );
         },
       ),
     );
   }
 }
 
+class _FriendStatTile extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String value;
+  final String label;
+  final Color borderColor;
+  final Color textColor;
+  final Color mutedColor;
+
+  const _FriendStatTile({
+    required this.icon,
+    required this.iconColor,
+    required this.value,
+    required this.label,
+    required this.borderColor,
+    required this.textColor,
+    required this.mutedColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: borderColor, width: 1.5),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: iconColor, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    color: textColor,
+                  ),
+                ),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: mutedColor),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class FriendChatScreen extends StatefulWidget {
-  const FriendChatScreen({super.key,required this.friendId,required this.name,this.onClose});
+  const FriendChatScreen({
+    super.key,
+    required this.friendId,
+    required this.name,
+    this.avatarUrl,
+    this.isOnline = false,
+    this.onClose,
+  });
   final VoidCallback? onClose;
-  final String friendId,name;
+  final String friendId, name;
+  final String? avatarUrl;
+  final bool isOnline;
   @override State<FriendChatScreen> createState()=>_FriendChatScreenState();
 }
 class _FriendChatScreenState extends State<FriendChatScreen> {
@@ -504,6 +991,20 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
         .order('created_at',ascending:false).limit(200);
   }
   @override void dispose(){input.dispose();super.dispose();}
+
+  String _initials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
+  String _formatTime(String? raw) {
+    final dt = DateTime.tryParse(raw ?? '');
+    if (dt == null) return '';
+    return TimeOfDay.fromDateTime(dt.toLocal()).format(context);
+  }
+
   Future<void> send() async {
     final body=input.text.trim();
     final me=Supabase.instance.client.auth.currentUser?.id;
@@ -526,34 +1027,294 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
   }
   @override Widget build(BuildContext context) {
     final me=Supabase.instance.client.auth.currentUser?.id;
-    return Scaffold(appBar:AppBar(automaticallyImplyLeading:false, leading:widget.onClose==null?null:IconButton(tooltip:'Close conversation',onPressed:widget.onClose,icon:const Icon(Icons.arrow_back)),title:TextButton(onPressed:()=>openFriendProfile(context,widget.friendId),
-      child:Text(widget.name)),actions:[IconButton(tooltip:'View profile',onPressed:()=>openFriendProfile(context,widget.friendId),icon:const Icon(Icons.account_circle_outlined))]),body:Column(children:[
-      Expanded(child:me==null?const Center(child:Text('Sign in to chat')):StreamBuilder<List<Map<String,dynamic>>>(
-        stream:messagesStream,
-        builder:(context,snapshot){
-          if(snapshot.hasError)return Center(child:TextButton(onPressed:()=>setState(connect),child:const Text('Chat unavailable · Retry')));
-          if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
-          final messages=snapshot.data!.where((m)=>
-            (m['sender']==me && m['recipient']==widget.friendId) ||
-            (m['sender']==widget.friendId && m['recipient']==me)).toList();
-          if(messages.isEmpty)return const Center(child:Text('Say hello to your friend!'));
-          return ListView.builder(reverse:true,padding:const EdgeInsets.all(12),itemCount:messages.length,itemBuilder:(context,i){
-            final m=messages[i],mine=m['sender']==me;
-            return Align(alignment:mine?Alignment.centerRight:Alignment.centerLeft,
-              child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),
-                child:Card(elevation:0,color:mine?Theme.of(context).colorScheme.primaryContainer:
-                  Theme.of(context).colorScheme.surfaceContainerHighest,
-                  child:Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:10),
-                    child:SelectableText(m['body'] as String,style:TextStyle(color:mine?
-                      Theme.of(context).colorScheme.onPrimaryContainer:Theme.of(context).colorScheme.onSurface))))));
-          });
-        },
-      )),
-      SafeArea(child:Padding(padding:const EdgeInsets.all(8),child:Row(children:[
-        Expanded(child:TextField(controller:input,maxLength:2000,maxLines:3,minLines:1,
-          decoration:const InputDecoration(hintText:'Message your friend',border:OutlineInputBorder()))),
-        IconButton(tooltip:'Send',onPressed:sending?null:send,icon:const Icon(Icons.send)),
-      ]))),
-    ]));
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hasAvatar = widget.avatarUrl != null && widget.avatarUrl!.startsWith('https://');
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        leading: widget.onClose == null
+            ? null
+            : IconButton(
+                tooltip: 'Close conversation',
+                onPressed: widget.onClose,
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+        titleSpacing: widget.onClose == null ? 16 : 0,
+        title: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => openFriendProfile(context, widget.friendId),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+            child: Row(
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    CircleAvatar(
+                      radius: 19,
+                      backgroundColor: colors.primaryContainer,
+                      child: hasAvatar
+                          ? ClipOval(
+                              child: Image.network(
+                                widget.avatarUrl!,
+                                width: 38,
+                                height: 38,
+                                fit: BoxFit.cover,
+                                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                errorBuilder: (_, __, ___) => Text(
+                                  _initials(widget.name),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w900,
+                                    color: colors.onPrimaryContainer,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Text(
+                              _initials(widget.name),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: colors.onPrimaryContainer,
+                              ),
+                            ),
+                    ),
+                    if (widget.isOnline)
+                      Positioned(
+                        right: -1,
+                        bottom: -1,
+                        child: Container(
+                          width: 11,
+                          height: 11,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF58CC02),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colors.surface,
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                      Row(
+                        children: [
+                          if (widget.isOnline) ...[
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFF58CC02),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            widget.isOnline ? 'Online' : 'Offline or hidden',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: widget.isOnline ? FontWeight.w700 : FontWeight.w400,
+                              color: widget.isOnline ? const Color(0xFF58CC02) : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'View profile',
+            onPressed: () => openFriendProfile(context, widget.friendId),
+            icon: const Icon(Icons.info_outline_rounded),
+          ),
+        ],
+      ),
+      body: Column(children: [
+        const Divider(height: 1),
+        Expanded(
+          child: me == null
+              ? const Center(child: Text('Sign in to chat'))
+              : StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: messagesStream,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: TextButton(
+                          onPressed: () => setState(connect),
+                          child: const Text('Chat unavailable · Retry'),
+                        ),
+                      );
+                    }
+                    if (!snapshot.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final messages = snapshot.data!
+                        .where((m) =>
+                            (m['sender'] == me && m['recipient'] == widget.friendId) ||
+                            (m['sender'] == widget.friendId && m['recipient'] == me))
+                        .toList();
+                    if (messages.isEmpty) {
+                      return Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 30,
+                              backgroundColor: colors.primaryContainer,
+                              child: hasAvatar
+                                  ? ClipOval(
+                                      child: Image.network(
+                                        widget.avatarUrl!,
+                                        width: 60,
+                                        height: 60,
+                                        fit: BoxFit.cover,
+                                        webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                        errorBuilder: (_, __, ___) => Text(
+                                          _initials(widget.name),
+                                          style: TextStyle(
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w900,
+                                            color: colors.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : Text(
+                                      _initials(widget.name),
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w900,
+                                        color: colors.onPrimaryContainer,
+                                      ),
+                                    ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Say hello to ${widget.name}!',
+                              style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+                    return ListView.builder(
+                      reverse: true,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                      itemCount: messages.length,
+                      itemBuilder: (context, i) {
+                        final m = messages[i], mine = m['sender'] == me;
+                        final time = _formatTime(m['created_at'] as String?);
+                        return Align(
+                          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: Container(
+                              margin: const EdgeInsets.symmetric(vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: mine
+                                    ? const Color(0xFF1C75BC)
+                                    : colors.surfaceContainerHighest,
+                                borderRadius: BorderRadius.only(
+                                  topLeft: const Radius.circular(18),
+                                  topRight: const Radius.circular(18),
+                                  bottomLeft: Radius.circular(mine ? 18 : 4),
+                                  bottomRight: Radius.circular(mine ? 4 : 18),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                                children: [
+                                  SelectableText(
+                                    m['body'] as String,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      color: mine ? Colors.white : colors.onSurface,
+                                    ),
+                                  ),
+                                  if (time.isNotEmpty) ...[
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      time,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: mine
+                                            ? Colors.white.withOpacity(.72)
+                                            : colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: input,
+                    maxLength: 2000,
+                    maxLines: 3,
+                    minLines: 1,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => send(),
+                    decoration: InputDecoration(
+                      hintText: 'Message ${widget.name}',
+                      counterText: '',
+                      filled: true,
+                      fillColor: colors.surfaceContainerHighest,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Material(
+                  color: const Color(0xFF1C75BC),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: 'Send',
+                    onPressed: sending ? null : send,
+                    icon: const Icon(Icons.send_rounded, color: Colors.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ]),
+    );
   }
 }
