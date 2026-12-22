@@ -8,6 +8,16 @@ import 'browser_completion_audio_stub.dart'
 
 class CompletionSoundService {
   static final AudioPlayer _player = AudioPlayer();
+  static Future<void> playCalmChime() async {
+    try {
+      await _player.stop();
+      await _player.setVolume(0.55);
+      await _player.play(AssetSource('audio/calm.wav'));
+    } catch (error) {
+      debugPrint('[CompletionSoundService] Calm chime playback failed: $error');
+    }
+  }
+
   static Future<void> prepareFromUserGesture() async {
     if (!kIsWeb) return;
     try {

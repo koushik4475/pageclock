@@ -27,6 +27,7 @@ import 'features/auth/presentation/auth_dialogs.dart';
 import 'features/app_update/update_dialog.dart';
 import 'features/calendar/calendar_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
+import 'features/friends/friend_message_notifier.dart';
 import 'features/friends/friends_screen.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
 import 'features/profile/client_profile_screen.dart';
@@ -462,7 +463,9 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       const TogglSettingsScreen(),
     ];
     final selectedIndex = currentIndex.clamp(0, screens.length - 1).toInt();
-    final pageStack = IndexedStack(index: selectedIndex, children: screens);
+    final pageStack = FriendMessageNotifier(
+      child: IndexedStack(index: selectedIndex, children: screens),
+    );
 
     if (isDesktop) {
       return Scaffold(

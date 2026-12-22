@@ -222,6 +222,29 @@ class NotificationService {
     );
   }
 
+  static Future<void> showFriendMessageAlert({
+    required String friendName,
+  }) async {
+    if (!_android || !_initialized) return;
+    final safeName = friendName.trim().isEmpty ? 'a friend' : friendName.trim();
+    await _plugin.show(
+      DateTime.now().millisecondsSinceEpoch % 100000 + 2000,
+      'New message',
+      'You have a message from $safeName',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'pageclock_friend_messages',
+          'Friend messages',
+          channelDescription: 'Alerts when a friend sends you a private message.',
+          importance: Importance.high,
+          priority: Priority.high,
+          category: AndroidNotificationCategory.message,
+          visibility: NotificationVisibility.private,
+        ),
+      ),
+    );
+  }
+
   static Future<void> scheduleDailyReminder(AppSettings settings) async {
     if (!_android || !_initialized) return;
     if (!settings.notificationsEnabled || !settings.smartDailyReminder) {
