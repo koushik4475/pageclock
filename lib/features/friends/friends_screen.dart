@@ -438,6 +438,13 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         row.addAll(Map<String, dynamic>.from(focus.first as Map));
       }
     } catch (_) { /* Profile still works before the migration is deployed. */ }
+    try {
+      final stats = await Supabase.instance.client.rpc('friend_stats_view',
+        params: {'other': widget.friendId});
+      if (stats is List && stats.isNotEmpty) {
+        row.addAll(Map<String, dynamic>.from(stats.first as Map));
+      }
+    } catch (_) { /* Stats gracefully default to 0 until migration 0012 is deployed. */ }
     return row;
   }
 
@@ -504,7 +511,29 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
           final focusLabel = (row['focus_label'] as String? ?? '').trim();
           final avatarUrl = (row['avatar_url'] as String? ?? '').trim();
           final hasAvatar = avatarUrl.startsWith('https://');
-          final showAchievements = row['show_achievements'] == true;
+          final dayStreak = (row['day_streak'] as num?)?.toInt() ?? 0;
+          final bestStreak = (row['best_streak'] as num?)?.toInt() ?? 0;
+          final totalMinutes = (row['total_minutes'] as num?)?.toInt() ?? 0;
+          final sessionsCount = (row['sessions_count'] as num?)?.toInt() ?? 0;
+          final totalHours = totalMinutes ~/ 60;
+          final joinedDt = DateTime.tryParse(row['joined_at'] as String? ?? '')?.toLocal();
+          const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+          final joinedText = joinedDt == null ? null : 'Joined ${months[joinedDt.month - 1]} ${joinedDt.year}';
+          String formatFocus(int mins) {
+            if (mins < 60) return '${mins}m';
+            final h = mins ~/ 60;
+            final m = mins % 60;
+            return m == 0 ? '${h}h' : '${h}h ${m}m';
+          }
+          int nextTier(int cur, List<int> tiers) {
+            for (final t in tiers) { if (cur < t) return t; }
+            return tiers.last;
+          }
+          int tierLevel(int cur, List<int> tiers) {
+            int lvl = 1;
+            for (final t in tiers) { if (cur >= t) lvl++; }
+            return lvl.clamp(1, tiers.length);
+          }
 
           return Center(
             child: ConstrainedBox(
@@ -655,6 +684,13 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                 ),
                             ],
                           ),
+                          if (joinedText != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              joinedText,
+                              style: TextStyle(fontSize: 14, color: muted),
+                            ),
+                          ],
                           const SizedBox(height: 6),
                           Row(
                             children: [
@@ -674,6 +710,30 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                   ),
                                 ),
                               ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Text(
+                                '$sessionsCount Sessions',
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: accentBlue,
+                                ),
+                              ),
+                              if (focusLabel.isNotEmpty) ...[
+                                const SizedBox(width: 14),
+                                Flexible(
+                                  child: Text(
+                                    focusLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 13, color: muted, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: 16),
@@ -740,14 +800,14 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                     Divider(height: 1, color: cardBorder),
                     const SizedBox(height: 20),
 
-                    // ── Overview 2x2 Grid ──────────────────────────────
+                    // ── Statistics 2x2 Grid (matches ClientProfileScreen) ─
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Overview',
+                            'Statistics',
                             style: TextStyle(
                               fontSize: 22,
                               fontWeight: FontWeight.w900,
@@ -759,10 +819,10 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                             children: [
                               Expanded(
                                 child: _FriendStatTile(
-                                  icon: Icons.circle,
-                                  iconColor: isOnline ? const Color(0xFF58CC02) : muted,
-                                  value: isOnline ? 'Online' : 'Offline',
-                                  label: 'Activity',
+                                  icon: Icons.local_fire_department_rounded,
+                                  iconColor: const Color(0xFFFF9600),
+                                  value: '$dayStreak',
+                                  label: 'Day streak',
                                   borderColor: cardBorder,
                                   textColor: textPrimary,
                                   mutedColor: muted,
@@ -771,10 +831,10 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: _FriendStatTile(
-                                  icon: Icons.badge_outlined,
-                                  iconColor: const Color(0xFF49C0F8),
-                                  value: code.isEmpty ? '—' : code,
-                                  label: 'Friend ID',
+                                  icon: Icons.bolt_rounded,
+                                  iconColor: const Color(0xFFFFC800),
+                                  value: formatFocus(totalMinutes),
+                                  label: 'Total focus',
                                   borderColor: cardBorder,
                                   textColor: textPrimary,
                                   mutedColor: muted,
@@ -787,10 +847,11 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                             children: [
                               Expanded(
                                 child: _FriendStatTile(
-                                  icon: Icons.track_changes_rounded,
-                                  iconColor: const Color(0xFFFF9600),
-                                  value: focusLabel.isEmpty ? 'Hidden' : focusLabel,
-                                  label: 'Focusing on',
+                                  icon: Icons.diamond_rounded,
+                                  iconColor: const Color(0xFF49C0F8),
+                                  value: '$bestStreak',
+                                  label: 'Best streak',
+                                  badge: bestStreak > 0 ? 'RECORD' : null,
                                   borderColor: cardBorder,
                                   textColor: textPrimary,
                                   mutedColor: muted,
@@ -799,10 +860,10 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: _FriendStatTile(
-                                  icon: Icons.lock_outline_rounded,
-                                  iconColor: const Color(0xFFCE82FF),
-                                  value: 'Private',
-                                  label: 'Friends only',
+                                  icon: Icons.workspace_premium_rounded,
+                                  iconColor: const Color(0xFFFFC800),
+                                  value: '$sessionsCount',
+                                  label: 'Sessions',
                                   borderColor: cardBorder,
                                   textColor: textPrimary,
                                   mutedColor: muted,
@@ -816,7 +877,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
 
                     const SizedBox(height: 26),
 
-                    // ── Achievements ───────────────────────────────────
+                    // ── Achievements (matches ClientProfileScreen) ──────
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: Column(
@@ -832,57 +893,52 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                           ),
                           const SizedBox(height: 14),
                           Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(16),
                               border: Border.all(color: cardBorder, width: 1.5),
                             ),
-                            child: Row(
+                            child: Column(
                               children: [
-                                Container(
-                                  width: 56,
-                                  height: 64,
-                                  decoration: BoxDecoration(
-                                    color: showAchievements
-                                        ? const Color(0xFF2B70C9)
-                                        : cardBorder.withOpacity(.5),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    showAchievements
-                                        ? Icons.emoji_events_rounded
-                                        : Icons.visibility_off_outlined,
-                                    color: showAchievements
-                                        ? const Color(0xFFFFC800)
-                                        : muted,
-                                    size: 28,
-                                  ),
+                                _FriendAchievementRow(
+                                  title: 'Legendary',
+                                  subtitle: 'Reach ${nextTier(dayStreak, const [3, 7, 14, 30, 60, 100, 180])} day streak',
+                                  current: dayStreak,
+                                  target: nextTier(dayStreak, const [3, 7, 14, 30, 60, 100, 180]),
+                                  level: tierLevel(dayStreak, const [3, 7, 14, 30, 60, 100, 180]),
+                                  color: const Color(0xFF2B70C9),
+                                  icon: Icons.emoji_events_rounded,
+                                  iconColor: const Color(0xFFFFC800),
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                  trackColor: cardBorder,
                                 ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        showAchievements
-                                            ? 'Achievements enabled'
-                                            : 'Achievements hidden',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w900,
-                                          color: textPrimary,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        showAchievements
-                                            ? 'No verified friend badges shared yet.'
-                                            : 'Your friend keeps achievement badges private.',
-                                        style: TextStyle(fontSize: 13, color: muted),
-                                      ),
-                                    ],
-                                  ),
+                                Divider(height: 1, color: cardBorder),
+                                _FriendAchievementRow(
+                                  title: 'Challenger',
+                                  subtitle: 'Focus for ${nextTier(totalHours, const [1, 5, 10, 25, 50, 100, 250])} total hours',
+                                  current: totalHours,
+                                  target: nextTier(totalHours, const [1, 5, 10, 25, 50, 100, 250]),
+                                  level: tierLevel(totalHours, const [1, 5, 10, 25, 50, 100, 250]),
+                                  color: const Color(0xFFCE82FF),
+                                  icon: Icons.schedule_rounded,
+                                  iconColor: Colors.white,
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                  trackColor: cardBorder,
+                                ),
+                                Divider(height: 1, color: cardBorder),
+                                _FriendAchievementRow(
+                                  title: 'Wildfire',
+                                  subtitle: 'Complete ${nextTier(sessionsCount, const [5, 10, 25, 50, 100, 250, 500])} focus sessions',
+                                  current: sessionsCount,
+                                  target: nextTier(sessionsCount, const [5, 10, 25, 50, 100, 250, 500]),
+                                  level: tierLevel(sessionsCount, const [5, 10, 25, 50, 100, 250, 500]),
+                                  color: const Color(0xFFFF4B4B),
+                                  icon: Icons.local_fire_department_rounded,
+                                  iconColor: const Color(0xFFFFC800),
+                                  textColor: textPrimary,
+                                  mutedColor: muted,
+                                  trackColor: cardBorder,
                                 ),
                               ],
                             ),
@@ -906,6 +962,7 @@ class _FriendStatTile extends StatelessWidget {
   final Color iconColor;
   final String value;
   final String label;
+  final String? badge;
   final Color borderColor;
   final Color textColor;
   final Color mutedColor;
@@ -915,6 +972,7 @@ class _FriendStatTile extends StatelessWidget {
     required this.iconColor,
     required this.value,
     required this.label,
+    this.badge,
     required this.borderColor,
     required this.textColor,
     required this.mutedColor,
@@ -922,36 +980,166 @@ class _FriendStatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor, width: 1.5),
-      ),
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: borderColor, width: 1.5),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, color: iconColor, size: 26),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: textColor,
+                      ),
+                    ),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: mutedColor),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (badge != null)
+          Positioned(
+            top: -8,
+            right: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFF49C0F8),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                badge!,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF131F24),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _FriendAchievementRow extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final int current;
+  final int target;
+  final int level;
+  final Color color;
+  final IconData icon;
+  final Color iconColor;
+  final Color textColor;
+  final Color mutedColor;
+  final Color trackColor;
+
+  const _FriendAchievementRow({
+    required this.title,
+    required this.subtitle,
+    required this.current,
+    required this.target,
+    required this.level,
+    required this.color,
+    required this.icon,
+    required this.iconColor,
+    required this.textColor,
+    required this.mutedColor,
+    required this.trackColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(14),
       child: Row(
         children: [
-          Icon(icon, color: iconColor, size: 22),
-          const SizedBox(width: 10),
+          Container(
+            width: 68,
+            height: 82,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: color.withOpacity(.35),
+                  offset: const Offset(0, 4),
+                  blurRadius: 0,
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, color: iconColor, size: 32),
+                const SizedBox(height: 6),
+                Text(
+                  'LEVEL $level',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF131F24),
+                    letterSpacing: 0.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                    color: textColor,
-                  ),
+                  title,
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: textColor),
                 ),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: mutedColor),
+                const SizedBox(height: 4),
+                Text(subtitle, style: TextStyle(fontSize: 13, color: mutedColor)),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: LinearProgressIndicator(
+                          value: (current / target).clamp(0.0, 1.0),
+                          minHeight: 12,
+                          backgroundColor: trackColor,
+                          valueColor: const AlwaysStoppedAnimation(Color(0xFFFFC800)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '$current/$target',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: mutedColor),
+                    ),
+                  ],
                 ),
               ],
             ),
