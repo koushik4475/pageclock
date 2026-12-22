@@ -4,10 +4,21 @@ PageClock is an offline-first reading and focus tracker built with Flutter, Rive
 
 
 [![PageClock CI / CD & Automated Release](https://github.com/koushik4475/pageclock/actions/workflows/ci.yml/badge.svg)](https://github.com/koushik4475/pageclock/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/koushik4475/pageclock?label=Latest%20APK&color=FF7A18)](https://github.com/koushik4475/pageclock/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Privacy: Offline-First & Honest](https://img.shields.io/badge/Privacy-Offline--First%20%7C%20Zero%20Telemetry-green.svg)](PRIVACY_POLICY.md)
 
 PageClock is an offline-first reading focus tracker built with Flutter, Riverpod, Drift (SQLite), and fl_chart. Zero trackers, zero behavioral telemetry, and 100% local by default.
+
+---
+
+## 📲 Download Latest Android APK
+
+- **Latest Release (always up to date):** [**github.com/koushik4475/pageclock/releases/latest**](https://github.com/koushik4475/pageclock/releases/latest)
+- **Direct APK Download (`v1.0.2+508`):** [**PageClock-v1.0.2+508.apk**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B508/PageClock-v1.0.2+508.apk)
+- **SHA-256 Checksum (`v1.0.2+508`):** [**PageClock-v1.0.2+508.apk.sha256**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B508/PageClock-v1.0.2+508.apk.sha256)
+
+> Already have PageClock installed on Android? Open **Settings → Check for updates** inside the app to download, verify SHA-256, and update in place.
 
 ---
 
