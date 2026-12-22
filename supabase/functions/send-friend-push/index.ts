@@ -5,7 +5,7 @@
 //   SUPABASE_URL
 //   SUPABASE_SERVICE_ROLE_KEY
 //   FCM_SERVICE_ACCOUNT_JSON  (Firebase service account JSON string)
-//   PUSH_WEBHOOK_SECRET       (optional shared secret header x-webhook-secret)
+//   PUSH_WEBHOOK_SECRET       (required shared secret header x-webhook-secret)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
   }
 
   const expectedSecret = Deno.env.get("PUSH_WEBHOOK_SECRET");
-  if (expectedSecret && req.headers.get("x-webhook-secret") !== expectedSecret) {
+  if (!expectedSecret || req.headers.get("x-webhook-secret") !== expectedSecret) {
     return new Response("Unauthorized", { status: 401 });
   }
 
