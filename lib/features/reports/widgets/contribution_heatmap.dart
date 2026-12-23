@@ -223,7 +223,7 @@ class ContributionHeatmap extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(3),
                                   border: date == today
                                       ? Border.all(
-                                          color: const Color(0xFF6366F1),
+                                          color: Theme.of(context).colorScheme.primary,
                                           width: 1.5,
                                         )
                                       : null,

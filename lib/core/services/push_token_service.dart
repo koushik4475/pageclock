@@ -3,8 +3,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'completion_sound_service.dart';
-
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
   try {
@@ -18,7 +16,8 @@ Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
 class PushTokenService {
   static bool _initialized = false;
 
-  static Future<void> initializeAndSync() async {
+  static Future<void> initializeAndSync({bool notificationsEnabled = true}) async {
+    if (!notificationsEnabled) return;
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       if (!_initialized) {
@@ -26,9 +25,6 @@ class PushTokenService {
         FirebaseMessaging.onBackgroundMessage(firebaseBackgroundMessageHandler);
         FirebaseMessaging.instance.onTokenRefresh.listen((token) {
           _uploadToken(token);
-        });
-        FirebaseMessaging.onMessage.listen((_) {
-          CompletionSoundService.playCalmChime();
         });
         _initialized = true;
       }
@@ -46,6 +42,20 @@ class PushTokenService {
     } catch (e) {
       debugPrint('[PushTokenService] FCM init skipped: $e');
     }
+  }
+
+  static Future<void> unregisterCurrentToken() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final client = Supabase.instance.client;
+      if (client.auth.currentUser == null) return;
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token == null || token.isEmpty) return;
+      await client
+          .from('user_push_tokens')
+          .delete()
+          .eq('token', token);
+    } catch (_) {}
   }
 
   static Future<void> _uploadToken(String token) async {

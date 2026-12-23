@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'admin_service.dart';
@@ -65,6 +66,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                   final matchesQuery = q.isEmpty ||
                     c.name.toLowerCase().contains(q) ||
                     c.email.toLowerCase().contains(q) ||
+                    (c.friendCode ?? '').toLowerCase().contains(q) ||
+                    c.id.toLowerCase().contains(q) ||
                     (c.signupCountryName ?? '').toLowerCase().contains(q) ||
                     (c.signupCountryCode ?? '').toLowerCase().contains(q);
                   final matchesCountry = countryFilter == 'All countries' ||
@@ -418,7 +421,7 @@ class _AdminClientDirectoryState extends State<_AdminClientDirectory> {
         ),
         const SizedBox(height: 13),
         TextField(onChanged: (value) { if (_page != 0) setState(() => _page = 0); onSearch(value); }, decoration: InputDecoration(
-          hintText: 'Search by name or email', prefixIcon: const Icon(Icons.search_rounded, size: 19),
+          hintText: 'Search by name, email, or Client ID', prefixIcon: const Icon(Icons.search_rounded, size: 19),
           isDense: true, filled: true,
           fillColor: dark ? Colors.white.withOpacity(.045) : const Color(0xFFF7F8FC),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(11),
@@ -470,7 +473,14 @@ class _AdminClientDirectoryState extends State<_AdminClientDirectory> {
         if (clients.length > _pageSize) ...[
           const SizedBox(height: 12),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text('Page ${effectivePage + 1} of ${(clients.length / _pageSize).ceil()} · ${clients.length} clients', style: TextStyle(fontSize: 11, color: muted)),
+            Expanded(
+              child: Text(
+                'Page ${effectivePage + 1} of ${(clients.length / _pageSize).ceil()} · ${clients.length} clients',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: muted),
+              ),
+            ),
             Row(mainAxisSize: MainAxisSize.min, children: [
               IconButton(tooltip: 'Previous page', onPressed: effectivePage == 0 ? null : () => setState(() => _page = effectivePage - 1), icon: const Icon(Icons.chevron_left_rounded)),
               IconButton(tooltip: 'Next page', onPressed: effectivePage >= lastPage ? null : () => setState(() => _page = effectivePage + 1), icon: const Icon(Icons.chevron_right_rounded)),
@@ -504,8 +514,34 @@ class _AdminClientRow extends StatelessWidget {
           _Avatar(url: client.avatarUrl, name: client.name, radius: 20),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(client.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 2,
+              children: [
+                Text(client.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                if (client.friendCode != null && client.friendCode!.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: dark ? Colors.white.withOpacity(.06) : const Color(0xFFF3F4F8),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: dark ? Colors.white12 : const Color(0xFFE2E6EF)),
+                    ),
+                    child: Text(
+                      client.friendCode!,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'monospace',
+                        letterSpacing: 0.2,
+                        color: muted,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             Text('${client.email} · ${client.signupCountryName ?? 'Country unknown'}',
               maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11, color: muted)),
@@ -760,7 +796,53 @@ class AdminClientDetailScreen extends StatelessWidget {
                                     color: dark ? Colors.white : const Color(0xFF1A1D24),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
+                                const SizedBox(height: 6),
+                                Builder(builder: (context) {
+                                  final clientId = client.friendCode?.trim() ?? '';
+                                  if (clientId.isEmpty) return const SizedBox.shrink();
+                                  return Tooltip(
+                                    message: 'Copy Client ID',
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: () {
+                                        Clipboard.setData(ClipboardData(text: clientId));
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Copied Client ID: $clientId')),
+                                        );
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: dark ? Colors.white.withOpacity(.07) : const Color(0xFFF3F4F8),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: dark ? Colors.white12 : const Color(0xFFE2E6EF)),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                clientId,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontFamily: 'monospace',
+                                                  letterSpacing: 0.3,
+                                                  color: dark ? const Color(0xFFD6DCE8) : const Color(0xFF374151),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Icon(Icons.copy_rounded, size: 12, color: muted),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                                const SizedBox(height: 6),
                                 Text(client.email, style: TextStyle(fontSize: 13, color: muted)),
                                 const SizedBox(height: 4),
                                 Text(
@@ -787,10 +869,12 @@ class AdminClientDetailScreen extends StatelessWidget {
                       const SizedBox(height: 14),
                       ClientActions(id: client.id, name: client.name),
                       const SizedBox(height: 22),
-                      LayoutBuilder(builder: (context, box) => GridView.count(
+                      LayoutBuilder(builder: (context, box) => GridView(
                         shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                        crossAxisCount: box.maxWidth > 860 ? 5 : box.maxWidth > 600 ? 3 : 2,
-                        crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.55,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: box.maxWidth > 860 ? 5 : box.maxWidth > 600 ? 3 : 2,
+                          crossAxisSpacing: 12, mainAxisSpacing: 12, mainAxisExtent: 108,
+                        ),
                         children: [
                           _Metric('Lifetime focus', formatAdminDuration(client.totalFocusMs), Icons.timer_rounded, const Color(0xFFFF7A18)),
                           _Metric('This week', formatAdminDuration(client.weekFocusMs), Icons.date_range_rounded, const Color(0xFF38BDF8)),
@@ -832,6 +916,7 @@ class AdminClientDetailScreen extends StatelessWidget {
                             const SizedBox(height: 3),
                             Text('Usage metadata only · private notes are never exposed', style: TextStyle(fontSize: 11, color: muted)),
                             const SizedBox(height: 12),
+                            _Info('Client ID', (client.friendCode?.trim().isNotEmpty ?? false) ? client.friendCode!.trim() : '—'),
                             _Info('Completed sessions', client.sessionCount.toString()),
                             _Info('Last active', _dateTime(client.lastActiveAt)),
                             _Info('Last sign-in', _dateTime(client.lastSignInAt)),
@@ -949,7 +1034,9 @@ class _Info extends StatelessWidget {
     child: Row(children: [
       Expanded(child: Text(label, style: TextStyle(fontSize: 12,
         color: Theme.of(context).colorScheme.onSurfaceVariant))),
-      Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+      const SizedBox(width: 12),
+      Flexible(child: Text(value, textAlign: TextAlign.end,
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800))),
     ]));
 }
 

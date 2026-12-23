@@ -1,5 +1,6 @@
-// Privacy-safe FCM HTTP v1 push sender for friend_chat_messages INSERT webhooks.
-// Never includes the message body — only "You have a message from <Friend Name>".
+// Privacy-safe FCM HTTP v1 push sender for friend_chat_messages and friend_links INSERT webhooks.
+// Never includes the message body — only "You have a message from <Friend Name>" or
+// "<Friend Name> sent you a friend request".
 //
 // Required Supabase secrets:
 //   SUPABASE_URL
@@ -82,8 +83,29 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json();
     const record = body?.record ?? body;
-    const sender: string | undefined = record?.sender;
-    const recipient: string | undefined = record?.recipient;
+    const isFriendRequest = body?.table === "friend_links";
+
+    let sender: string | undefined;
+    let recipient: string | undefined;
+
+    if (isFriendRequest) {
+      if (record?.status !== "pending") {
+        return Response.json({ skipped: true, reason: "friend link not pending" });
+      }
+      if (body?.type === "UPDATE" && body?.old_record?.status === "pending") {
+        return Response.json({ skipped: "already_pending" });
+      }
+      sender = record?.requester;
+      const userA: string | undefined = record?.user_a;
+      const userB: string | undefined = record?.user_b;
+      if (sender && userA && userB && (sender === userA || sender === userB)) {
+        recipient = userA === sender ? userB : userA;
+      }
+    } else {
+      sender = record?.sender;
+      recipient = record?.recipient;
+    }
+
     if (!sender || !recipient || sender === recipient) {
       return Response.json({ skipped: true, reason: "invalid sender/recipient" });
     }
@@ -107,7 +129,8 @@ Deno.serve(async (req) => {
       admin
         .from("user_push_tokens")
         .select("token")
-        .eq("user_id", recipient),
+        .eq("user_id", recipient)
+        .limit(50),
     ]);
 
     const tokens = (tokenRows ?? []).map((r: { token: string }) => r.token);
@@ -115,41 +138,70 @@ Deno.serve(async (req) => {
       return Response.json({ sent: 0, reason: "no registered tokens" });
     }
 
-    const friendName = (senderProfile?.display_name ?? "").trim() || "a friend";
+    const fallbackSender = isFriendRequest ? "Someone" : "a friend";
+    const senderName = (senderProfile?.display_name ?? "").trim() || fallbackSender;
     const accessToken = await getGoogleAccessToken(sa);
     const fcmUrl = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
 
+    const notificationTitle = isFriendRequest ? "New friend request" : "New message";
+    const notificationBody = isFriendRequest
+      ? `${senderName} sent you a friend request`
+      : `You have a message from ${senderName}`;
+    const channelId = isFriendRequest
+      ? "pageclock_friend_requests_v1"
+      : "pageclock_friend_messages_v2";
+    const dataPayload = isFriendRequest ? { type: "friend_request" } : undefined;
+
     let sent = 0;
     const staleTokens: string[] = [];
-    for (const token of tokens) {
-      const fcmRes = await fetch(fcmUrl, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: {
-            token,
-            notification: {
-              title: "New message",
-              body: `You have a message from ${friendName}`,
-            },
-            android: {
-              priority: "HIGH",
+    const results = await Promise.allSettled(
+      tokens.map(async (token) => {
+        const fcmRes = await fetch(fcmUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({
+            message: {
+              token,
               notification: {
-                channel_id: "pageclock_friend_messages",
-                visibility: "PRIVATE",
-                default_sound: true,
+                title: notificationTitle,
+                body: notificationBody,
+              },
+              ...(dataPayload ? { data: dataPayload } : {}),
+              android: {
+                priority: "HIGH",
+                notification: {
+                  channel_id: channelId,
+                  visibility: "PRIVATE",
+                  sound: "calm",
+                },
               },
             },
-          },
-        }),
-      });
-      if (fcmRes.ok) {
-        sent++;
-      } else if (fcmRes.status === 404 || fcmRes.status === 410) {
-        staleTokens.push(token);
+          }),
+        });
+        if (fcmRes.ok) {
+          return { token, outcome: "sent" as const };
+        }
+        if (fcmRes.status === 404 || fcmRes.status === 410) {
+          return { token, outcome: "stale" as const };
+        }
+        if (fcmRes.status === 400) {
+          const errText = await fcmRes.text().catch(() => "");
+          if (errText.includes("INVALID_ARGUMENT") || errText.includes("UNREGISTERED")) {
+            return { token, outcome: "stale" as const };
+          }
+        }
+        return { token, outcome: "failed" as const };
+      }),
+    );
+
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        if (result.value.outcome === "sent") sent++;
+        else if (result.value.outcome === "stale") staleTokens.push(result.value.token);
       }
     }
 

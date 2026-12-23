@@ -7,6 +7,7 @@ class AdminClient {
   final String email;
   final String name;
   final String? avatarUrl;
+  final String? friendCode;
   final DateTime? createdAt;
   final DateTime? lastSignInAt;
   final DateTime? lastActiveAt;
@@ -25,6 +26,7 @@ class AdminClient {
     required this.email,
     required this.name,
     required this.avatarUrl,
+    this.friendCode,
     required this.createdAt,
     required this.lastSignInAt,
     required this.lastActiveAt,
@@ -44,6 +46,7 @@ class AdminClient {
         email: json['email'] as String? ?? '',
         name: json['name'] as String? ?? 'PageClock client',
         avatarUrl: json['avatarUrl'] as String?,
+        friendCode: json['friendCode'] as String?,
         createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
         lastSignInAt: DateTime.tryParse(json['lastSignInAt'] as String? ?? ''),
         lastActiveAt: DateTime.tryParse(json['lastActiveAt'] as String? ?? ''),

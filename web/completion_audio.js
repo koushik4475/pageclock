@@ -3,6 +3,7 @@ window.pageClockAudio = (() => {
   let context;
   let source;
   let generation = 0;
+  const bufferCache = new Map();
 
   async function prepare() {
     context ??= new (window.AudioContext || window.webkitAudioContext)();
@@ -27,7 +28,9 @@ window.pageClockAudio = (() => {
   function stop() {
     generation++;
     if (source) {
-      source.stop();
+      try {
+        source.stop();
+      } catch (_) {}
       source.disconnect();
       source = null;
     }
@@ -37,9 +40,13 @@ window.pageClockAudio = (() => {
     stop();
     const request = generation;
     await prepare();
-    const response = await fetch(url);
-    if (!response.ok) throw new Error('Audio unavailable: ' + response.status);
-    const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    let buffer = bufferCache.get(url);
+    if (!buffer) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Audio unavailable: ' + response.status);
+      buffer = await context.decodeAudioData(await response.arrayBuffer());
+      bufferCache.set(url, buffer);
+    }
     if (request !== generation) return;
     const next = context.createBufferSource();
     next.buffer = buffer;

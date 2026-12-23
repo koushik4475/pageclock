@@ -181,10 +181,35 @@ Deno.serve(async (req) => {
       if (data.users.length < 1000) break;
     }
 
-    const { data: countryRows, error: countryError } = await admin.from("signup_country_capture").select("user_id, country_code, country_name, detected_at");
-    if (countryError) throw countryError;
     const signupCountries = new Map<string, Record<string, unknown>>();
-    for (const row of countryRows ?? []) signupCountries.set(String(row.user_id), row);
+    for (let offset = 0; ; offset += 1000) {
+      const { data: countryRows, error: countryError } = await admin
+        .from("signup_country_capture")
+        .select("user_id, country_code, country_name, detected_at")
+        .order("user_id", { ascending: true })
+        .range(offset, offset + 999);
+      if (countryError) throw countryError;
+      if (!countryRows || countryRows.length === 0) break;
+      for (const row of countryRows) signupCountries.set(String(row.user_id), row);
+      if (countryRows.length < 1000) break;
+    }
+
+    const friendCodeMap = new Map<string, string>();
+    for (let offset = 0; ; offset += 1000) {
+      const { data: profileRows, error: profileError } = await admin
+        .from("friend_profiles")
+        .select("user_id, friend_code")
+        .order("user_id", { ascending: true })
+        .range(offset, offset + 999);
+      if (profileError) throw profileError;
+      if (!profileRows || profileRows.length === 0) break;
+      for (const row of profileRows) {
+        if (row.user_id && row.friend_code) {
+          friendCodeMap.set(String(row.user_id), String(row.friend_code));
+        }
+      }
+      if (profileRows.length < 1000) break;
+    }
 
     // Keyset pagination on the unique monotonic server_seq avoids unstable
     // offset pages when the table grows or PostgREST's row ordering changes.
@@ -245,6 +270,7 @@ Deno.serve(async (req) => {
       const country = signupCountries.get(u.id);
       return {
         id: u.id,
+        friendCode: friendCodeMap.get(u.id) ?? null,
         signupCountryCode: country?.country_code ?? null,
         signupCountryName: country?.country_name ?? null,
         signupCountryDetectedAt: country?.detected_at ?? null,

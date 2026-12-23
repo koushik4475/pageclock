@@ -111,10 +111,11 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(24),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -249,6 +250,7 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -362,10 +364,11 @@ class _OtpVerificationDialogState
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        width: 380,
-        padding: const EdgeInsets.all(24),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -445,6 +448,7 @@ class _OtpVerificationDialogState
             ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -467,31 +471,41 @@ class AccountMenuDialog extends ConsumerWidget {
       return const SizedBox.shrink();
     }
 
+    final fallbackInitial = Text(
+      user.displayName?.isNotEmpty == true
+          ? user.displayName![0].toUpperCase()
+          : user.email[0].toUpperCase(),
+      style: const TextStyle(fontSize: 20),
+    );
+    final trimmedAvatarUrl = user.avatarUrl?.trim();
+
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        width: 420,
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 24,
-                  backgroundImage: user.avatarUrl != null
-                      ? NetworkImage(user.avatarUrl!)
-                      : null,
-                  child: user.avatarUrl == null
-                      ? Text(
-                          user.displayName?.isNotEmpty == true
-                              ? user.displayName![0].toUpperCase()
-                              : user.email[0].toUpperCase(),
-                          style: const TextStyle(fontSize: 20),
-                        )
-                      : null,
-                ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    child: trimmedAvatarUrl != null && trimmedAvatarUrl.isNotEmpty
+                        ? ClipOval(
+                            child: Image.network(
+                              trimmedAvatarUrl,
+                              width: 48,
+                              height: 48,
+                              fit: BoxFit.cover,
+                              webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                              errorBuilder: (_, __, ___) => fallbackInitial,
+                            ),
+                          )
+                        : fallbackInitial,
+                  ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -705,6 +719,7 @@ class AccountMenuDialog extends ConsumerWidget {
             ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -722,10 +737,11 @@ class GuestImportDialog extends StatelessWidget {
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        width: 440,
-        padding: const EdgeInsets.all(24),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -779,6 +795,7 @@ class GuestImportDialog extends StatelessWidget {
               child: const Text('Not now'),
             ),
           ],
+        ),
         ),
       ),
     );

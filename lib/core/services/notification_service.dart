@@ -15,6 +15,14 @@ class NotificationService {
   static const _timerId = 4242;
   static const _reminderId = 4243;
   static const _pomodoroId = 4244;
+  static const _msgIdBase = 100000;
+  static const _reqIdBase = 200000;
+  static const _alertRange = 50000;
+  static int _nextMsgId = 0;
+  static int _nextReqId = 0;
+  static final Set<int> _activeFriendAlertIds = {};
+  static const String friendMessagesChannelId = 'pageclock_friend_messages_v2';
+  static const String friendRequestsChannelId = 'pageclock_friend_requests_v1';
   static bool _initialized = false;
   static bool _timezoneReady = false;
   static String? _lastTimerState;
@@ -35,6 +43,30 @@ class NotificationService {
       onDidReceiveNotificationResponse: _onResponse,
     );
     _initialized = true;
+    final android = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (android != null) {
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          friendMessagesChannelId,
+          'Friend messages',
+          description: 'Alerts when a friend sends you a private message.',
+          importance: Importance.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          friendRequestsChannelId,
+          'Friend requests',
+          description: 'Alerts when someone sends you a friend request.',
+          importance: Importance.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
+        ),
+      );
+    }
     final launch = await _plugin.getNotificationAppLaunchDetails();
     final action = launch?.notificationResponse?.actionId;
     if (launch?.didNotificationLaunchApp == true &&
@@ -222,23 +254,71 @@ class NotificationService {
     );
   }
 
+  static Future<bool> areNotificationsEnabled() async {
+    if (!_android || !_initialized) return false;
+    final android = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null) return false;
+    return await android.areNotificationsEnabled() ?? false;
+  }
+
   static Future<void> showFriendMessageAlert({
     required String friendName,
   }) async {
     if (!_android || !_initialized) return;
+    if (!await areNotificationsEnabled()) return;
     final safeName = friendName.trim().isEmpty ? 'a friend' : friendName.trim();
+    final alertId = _msgIdBase + (_nextMsgId++ % _alertRange);
+    _activeFriendAlertIds.add(alertId);
+    if (_activeFriendAlertIds.length > 100) {
+      _activeFriendAlertIds.remove(_activeFriendAlertIds.first);
+    }
     await _plugin.show(
-      DateTime.now().millisecondsSinceEpoch % 100000 + 2000,
+      alertId,
       'New message',
       'You have a message from $safeName',
       const NotificationDetails(
         android: AndroidNotificationDetails(
-          'pageclock_friend_messages',
+          friendMessagesChannelId,
           'Friend messages',
           channelDescription: 'Alerts when a friend sends you a private message.',
           importance: Importance.high,
           priority: Priority.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
           category: AndroidNotificationCategory.message,
+          visibility: NotificationVisibility.private,
+        ),
+      ),
+    );
+  }
+
+  static Future<void> showFriendRequestAlert({
+    required String senderName,
+    int? id,
+  }) async {
+    if (!_android || !_initialized) return;
+    if (!await areNotificationsEnabled()) return;
+    final safeName = senderName.trim().isEmpty ? 'Someone' : senderName.trim();
+    final alertId = id ?? (_reqIdBase + (_nextReqId++ % _alertRange));
+    _activeFriendAlertIds.add(alertId);
+    if (_activeFriendAlertIds.length > 100) {
+      _activeFriendAlertIds.remove(_activeFriendAlertIds.first);
+    }
+    await _plugin.show(
+      alertId,
+      'New friend request',
+      '$safeName sent you a friend request',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          friendRequestsChannelId,
+          'Friend requests',
+          channelDescription: 'Alerts when someone sends you a friend request.',
+          importance: Importance.high,
+          priority: Priority.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
+          category: AndroidNotificationCategory.social,
           visibility: NotificationVisibility.private,
         ),
       ),
@@ -304,6 +384,10 @@ class NotificationService {
     await android?.stopForegroundService();
     await _plugin.cancel(_reminderId);
     await _plugin.cancel(_pomodoroId);
+    for (final id in _activeFriendAlertIds.toList()) {
+      await _plugin.cancel(id);
+    }
+    _activeFriendAlertIds.clear();
   }
 
   static String _formatElapsed(int milliseconds) {

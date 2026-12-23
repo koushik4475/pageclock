@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Friends are opt-in. Search is exact-code only; no public account directory.
+/// Friends are opt-in. Users can search by exact Client ID or (when enabled) display name.
 class FriendsScreen extends StatefulWidget {
   const FriendsScreen({super.key});
   @override
@@ -16,11 +16,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
   final client = Supabase.instance.client;
   final search = TextEditingController();
   Map<String, dynamic>? self;
-  Map<String, dynamic>? found;
+  List<Map<String, dynamic>> searchResults = [];
+  bool searching = false;
+  String? searchError;
+  Timer? _searchDebounce;
+  int _searchSeq = 0;
   List<Map<String, dynamic>> links = [];
+  List<Map<String, dynamic>> requestRows = [];
+  bool requestsFromRpc = false;
   Map<String, Map<String, dynamic>> profiles = {};
   bool busy = true;
   bool showOnline = true;
+  bool discoverableByName = true;
+  bool _savingShowOnline = false;
+  bool _savingDiscoverable = false;
+  final Set<String> _pendingActionIds = {};
   final Set<String> hiddenPresence = {};
   String? error;
   Timer? heartbeat;
@@ -45,6 +55,18 @@ class _FriendsScreenState extends State<FriendsScreen> {
     try { await client.rpc('friend_heartbeat',params:{'visible':showOnline}); } catch (_) { /* offline */ }
   }
 
+  Future<void> _setShowOnline(bool value) async {
+    setState(() {
+      showOnline = value;
+      _savingShowOnline = true;
+    });
+    try {
+      await _pulse();
+    } finally {
+      _savingShowOnline = false;
+    }
+  }
+
   Future<void> _load() async {
     if (client.auth.currentUser == null) {
       if (mounted) setState(() { busy = false; error = 'Sign in to use Friends.'; });
@@ -54,7 +76,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
     loading = true;
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
-      showOnline = me['show_online'] == true;
+      if (!_savingShowOnline) showOnline = me['show_online'] == true;
+      if (!_savingDiscoverable) discoverableByName = me['discoverable_by_name'] != false;
       try {
         final excluded = await client.from('friend_presence_exclusions').select('hidden_from');
         hiddenPresence..clear()..addAll((excluded as List).map((r) => r['hidden_from'] as String));
@@ -84,6 +107,17 @@ class _FriendsScreenState extends State<FriendsScreen> {
       }
       final rows = await client.from('friend_links').select('user_a,user_b,requester,status,updated_at').order('updated_at', ascending: false);
       final relations = (rows as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      List<Map<String, dynamic>> loadedRequests = [];
+      bool gotRequestsFromRpc = false;
+      try {
+        final rpcRows = await client.rpc('friend_requests_view');
+        if (rpcRows is List) {
+          loadedRequests = rpcRows.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          gotRequestsFromRpc = true;
+        }
+      } catch (_) {
+        // Fallback to pending rows from friend_links if migration is not deployed yet.
+      }
       final otherIds = relations.where((r) => r['status'] == 'accepted').map((r) =>
         r['user_a'] == me['user_id'] ? r['user_b'] as String : r['user_a'] as String).toList();
       final people = <String, Map<String, dynamic>>{};
@@ -98,55 +132,205 @@ class _FriendsScreenState extends State<FriendsScreen> {
           people[p['user_id'] as String] = p;
         }
       }
-      if (mounted) setState(() { self = me; links = relations; profiles = people; if (!otherIds.contains(activeFriend)) activeFriend = null; busy = false; error = null; });
+      if (mounted) setState(() { self = me; links = relations; requestRows = loadedRequests; requestsFromRpc = gotRequestsFromRpc; profiles = people; if (!otherIds.contains(activeFriend)) activeFriend = null; busy = false; error = null; });
     } catch (e) {
       if (mounted) setState(() { busy = false; error = 'Friends could not load. Check your connection and retry.'; });
     } finally { loading = false; }
   }
 
-  Future<void> _find() async {
-    final code = search.text.trim().toUpperCase();
-    if (!RegExp(r'^PC-[A-Z2-9]{8}$').hasMatch(code)) {
-      setState(() { error = 'Enter a Friend ID like PC-ABCD2345.'; found = null; });
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    final q = value.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _searchSeq++;
+        searching = false;
+        searchResults = [];
+        searchError = null;
+      });
       return;
     }
-    try {
-      final result = await client.rpc('friend_find', params: {'code': code});
-      if (!mounted) return;
-      final matches = result as List;
+    _searchSeq++;
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _search();
+    });
+  }
+
+  Future<void> _search() async {
+    _searchDebounce?.cancel();
+    final raw = search.text.trim();
+    final upper = raw.toUpperCase();
+    final isCode = RegExp(r'^PC-[A-Z2-9]{8}$').hasMatch(upper);
+    final seq = ++_searchSeq;
+
+    if (raw.isEmpty) {
       setState(() {
-        found = matches.isEmpty ? null : Map<String, dynamic>.from(matches.first as Map);
-        error = matches.isEmpty ? 'No account found with that Friend ID.' : null;
+        searching = false;
+        searchResults = [];
+        searchError = null;
       });
-    } catch (_) { if (mounted) setState(() => error = 'Search failed. Try again.'); }
-  }
+      return;
+    }
+    if (!isCode && raw.length < 2) {
+      setState(() {
+        searching = false;
+        searchResults = [];
+        searchError = 'Enter at least 2 characters or a Client ID like PC-ABCD2345.';
+      });
+      return;
+    }
 
-  Future<void> _request() async {
-    if (found == null) return;
+    setState(() {
+      searching = true;
+      searchError = null;
+    });
+
     try {
-      await client.rpc('friend_request',params:{'code':found!['friend_code']});
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Friend request sent.')));
-        setState(() => found = null);
-        await _load();
+      final result = await client.rpc('friend_search', params: {'query': raw});
+      if (!mounted || seq != _searchSeq) return;
+      final matches = (result as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      setState(() {
+        searching = false;
+        searchResults = matches;
+        searchError = matches.isEmpty
+            ? 'No matching readers found.'
+            : null;
+      });
+    } catch (_) {
+      // Graceful fallback to exact-code lookup if friend_search migration isn't deployed yet.
+      if (!isCode) {
+        if (!mounted || seq != _searchSeq) return;
+        setState(() {
+          searching = false;
+          searchResults = [];
+          searchError = 'Enter a Client ID like PC-ABCD2345.';
+        });
+        return;
       }
-    } catch (_) { if (mounted) setState(() => error = 'Could not send request. It may already exist.'); }
+      try {
+        final fallback = await client.rpc('friend_find', params: {'code': upper});
+        if (!mounted || seq != _searchSeq) return;
+        final matches = (fallback as List? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        setState(() {
+          searching = false;
+          searchResults = matches;
+          searchError = matches.isEmpty
+              ? 'No account found with that Client ID.'
+              : null;
+        });
+      } catch (_) {
+        if (!mounted || seq != _searchSeq) return;
+        setState(() {
+          searching = false;
+          searchResults = [];
+          searchError = 'Search failed. Try again.';
+        });
+      }
+    }
   }
 
-  Future<void> _respond(String other,bool accept) async {
+  Future<void> _requestByCode(String code) async {
+    final key = 'add:$code';
+    if (!_pendingActionIds.add(key)) return;
+    if (mounted) setState(() {});
     try {
-      await client.rpc('friend_respond',params:{'other':other,'accept':accept});
+      await client.rpc('friend_request', params: {'code': code});
+      if (!mounted) return;
+      final myId = self?['user_id'] as String?;
+      setState(() {
+        searchResults = searchResults.map((row) {
+          if (row['friend_code'] == code) {
+            return {
+              ...row,
+              'relation_status': 'pending',
+              'requester': myId,
+            };
+          }
+          return row;
+        }).toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Friend request sent.')),
+      );
       await _load();
-    } catch (_) { if (mounted) setState(() => error = 'Could not update the request.'); }
+    } catch (_) {
+      if (mounted) {
+        setState(() => searchError = 'Could not send request. It may already exist.');
+      }
+    } finally {
+      _pendingActionIds.remove(key);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _setDiscoverableByName(bool value) async {
+    final prev = discoverableByName;
+    setState(() {
+      discoverableByName = value;
+      _savingDiscoverable = true;
+    });
+    try {
+      await client.rpc('friend_discoverability_update', params: {'discoverable': value});
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => discoverableByName = prev);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update discoverability setting')),
+      );
+    } finally {
+      _savingDiscoverable = false;
+    }
+  }
+
+  Future<bool> _respond(String other, bool accept) async {
+    final key = 'resp:$other';
+    if (!_pendingActionIds.add(key)) return false;
+    if (mounted) setState(() {});
+    try {
+      await client.rpc('friend_respond', params: {'other': other, 'accept': accept});
+      await _load();
+      return true;
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = 'Could not update the request.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not update the request.'),
+          ),
+        );
+      }
+      return false;
+    } finally {
+      _pendingActionIds.remove(key);
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _removeFriend(String other) async {
-    final confirmed = await showDialog<bool>(context: context,builder:(dialog)=>AlertDialog(
-      title:const Text('Remove friend?'),
-      content:const Text('You will no longer be able to message each other.'),
-      actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Cancel')),
-        FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Remove'))],
-    ));
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF161B22) : null,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: isDark
+              ? const BorderSide(color: Color(0xFF21262D))
+              : BorderSide.none,
+        ),
+        title: const Text('Remove friend?'),
+        content: const Text('You will no longer be able to message each other.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Remove')),
+        ],
+      ),
+    );
     if (confirmed != true) return;
     try { await client.rpc('friend_remove',params:{'other':other}); await _load(); }
     catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
@@ -195,8 +379,97 @@ class _FriendsScreenState extends State<FriendsScreen> {
     return (parts.first[0] + parts.last[0]).toUpperCase();
   }
 
+  Color _initialsBg(String name, bool isDark) {
+    const palette = [
+      Color(0xFF2F81F7),
+      Color(0xFF8B5CF6),
+      Color(0xFF0EA5E9),
+      Color(0xFF10B981),
+      Color(0xFFF59E0B),
+      Color(0xFFEF4444),
+      Color(0xFFEC4899),
+      Color(0xFF14B8A6),
+    ];
+    final hash = name.codeUnits.fold<int>(0, (acc, c) => (acc * 31 + c) & 0x7fffffff);
+    return palette[hash % palette.length].withOpacity(isDark ? 0.28 : 0.16);
+  }
+
+  Widget _buildAvatar({
+    required String? avatarUrl,
+    required String name,
+    required Color textPrimary,
+    required bool isDark,
+    double radius = 19,
+  }) {
+    final hasAvatar = avatarUrl != null && avatarUrl.startsWith('https://');
+    final fallback = Text(
+      _avatarInitials(name),
+      style: TextStyle(fontSize: radius * 0.68, fontWeight: FontWeight.w800, color: textPrimary),
+    );
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: _initialsBg(name, isDark),
+      child: hasAvatar
+          ? ClipOval(
+              child: Image.network(
+                avatarUrl,
+                width: radius * 2,
+                height: radius * 2,
+                fit: BoxFit.cover,
+                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                errorBuilder: (_, __, ___) => fallback,
+              ),
+            )
+          : fallback,
+    );
+  }
+
+  Widget _buildCodeBadge(String code, bool isDark, Color hairline, Color muted) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.white.withOpacity(.05) : Colors.black.withOpacity(.04),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: hairline),
+      ),
+      child: Text(
+        code,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          fontFamily: 'monospace',
+          letterSpacing: 0.25,
+          color: muted,
+        ),
+      ),
+    );
+  }
+
+  String _formatRelativeTime(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return '';
+    final now = DateTime.now();
+    final diff = now.difference(dt);
+    if (diff.isNegative || diff.inSeconds < 60) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    final yesterday = DateTime(now.year, now.month, now.day).subtract(const Duration(days: 1));
+    final dtDay = DateTime(dt.year, dt.month, dt.day);
+    if (dtDay == yesterday) return 'Yesterday';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[dt.month - 1]} ${dt.day}';
+  }
+
   @override
-  void dispose() { heartbeat?.cancel(); search.dispose(); focusInput.dispose(); super.dispose(); }
+  void dispose() {
+    _searchDebounce?.cancel();
+    heartbeat?.cancel();
+    search.dispose();
+    focusInput.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -211,7 +484,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
     const onlineGreen = Color(0xFF3FB950);
     const accent = Color(0xFF2F81F7);
 
-    final pendingLinks = links.where((r) => r['status'] == 'pending').toList();
+    final pendingLinks = requestsFromRpc
+        ? requestRows
+        : links.where((r) => r['status'] == 'pending').toList();
     final acceptedLinks = links.where((r) => r['status'] == 'accepted').toList()
       ..sort((a, b) {
         final idA = a['user_a'] == myId ? a['user_b'] as String : a['user_a'] as String;
@@ -287,69 +562,177 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 Expanded(
                   child: TextField(
                     controller: search,
-                    textCapitalization: TextCapitalization.characters,
+                    textCapitalization: TextCapitalization.none,
                     style: TextStyle(fontSize: 14, color: textPrimary),
                     decoration: InputDecoration(
-                      hintText: 'Find by Friend ID (PC-ABCD2345)',
+                      hintText: 'Search by name or Client ID (PC-ABCD2345)',
                       hintStyle: TextStyle(fontSize: 13, color: muted),
                       border: InputBorder.none,
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     ),
-                    onSubmitted: (_) => _find(),
+                    onChanged: _onSearchChanged,
+                    onSubmitted: (_) => _search(),
                   ),
                 ),
-                TextButton(
-                  onPressed: _find,
-                  style: TextButton.styleFrom(
-                    backgroundColor: accent.withOpacity(.14),
-                    foregroundColor: accent,
-                    minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                if (searching)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                else
+                  TextButton(
+                    onPressed: _search,
+                    style: TextButton.styleFrom(
+                      backgroundColor: accent.withOpacity(.14),
+                      foregroundColor: accent,
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: const Text('Search', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
-                  child: const Text('Find', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                ),
               ],
             ),
           ),
-          if (found != null) ...[
+          if (searchError != null) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(searchError!, style: TextStyle(fontSize: 12, color: muted)),
+            ),
+          ],
+          if (searchResults.isNotEmpty) ...[
             const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 color: surface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: accent.withOpacity(.4)),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withOpacity(.35)),
               ),
-              child: Row(
+              child: Column(
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          found!['display_name'] as String,
-                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+                  for (int i = 0; i < searchResults.length; i++) ...[
+                    Builder(builder: (_) {
+                      final row = searchResults[i];
+                      final uid = row['user_id'] as String?;
+                      final code = (row['friend_code'] as String? ?? '').trim();
+                      final displayName = (row['display_name'] as String? ?? '').trim();
+                      final name = displayName.isNotEmpty
+                          ? displayName
+                          : (code.isNotEmpty ? code : 'PageClock reader');
+                      final avatarUrl = row['avatar_url'] as String?;
+                      final status = row['relation_status'] as String?;
+                      final requester = row['requester'] as String?;
+                      Widget trailing;
+                      if (status == 'accepted') {
+                        trailing = Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: onlineGreen.withOpacity(.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'Friends',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: onlineGreen),
+                          ),
+                        );
+                      } else if (status == 'pending' && requester == myId) {
+                        trailing = Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: isDark ? Colors.white.withOpacity(.07) : Colors.black.withOpacity(.06),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Sent',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: muted),
+                          ),
+                        );
+                      } else if (status == 'pending' && uid != null) {
+                        final busyAction = _pendingActionIds.contains('resp:$uid');
+                        trailing = FilledButton(
+                          onPressed: busyAction
+                              ? null
+                              : () async {
+                                  final ok = await _respond(uid, true);
+                                  if (ok && mounted) {
+                                    setState(() {
+                                      searchResults = searchResults.map((r) {
+                                        if (r['user_id'] == uid) {
+                                          return {...r, 'relation_status': 'accepted'};
+                                        }
+                                        return r;
+                                      }).toList();
+                                    });
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: onlineGreen,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        );
+                      } else if (status == 'blocked') {
+                        trailing = const SizedBox.shrink();
+                      } else {
+                        final busyAction = _pendingActionIds.contains('add:$code');
+                        trailing = FilledButton(
+                          onPressed: (code.isEmpty || busyAction) ? null : () => _requestByCode(code),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          child: const Text('Add', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        );
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            _buildAvatar(
+                              avatarUrl: avatarUrl,
+                              name: name,
+                              textPrimary: textPrimary,
+                              isDark: isDark,
+                              radius: 19,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+                                  ),
+                                  if (code.isNotEmpty) ...[
+                                    const SizedBox(height: 3),
+                                    _buildCodeBadge(code, isDark, hairline, muted),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            trailing,
+                          ],
                         ),
-                        Text(
-                          found!['friend_code'] as String,
-                          style: TextStyle(fontSize: 12, color: muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton(
-                    onPressed: _request,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    child: const Text('Add', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                  ),
+                      );
+                    }),
+                    if (i < searchResults.length - 1) Divider(height: 1, thickness: 1, color: hairline),
+                  ],
                 ],
               ),
             ),
@@ -557,41 +940,35 @@ class _FriendsScreenState extends State<FriendsScreen> {
               Builder(builder: (_) {
                 final r = pendingLinks[i];
                 final incoming = r['requester'] != myId;
-                final other = r['user_a'] == myId ? r['user_b'] as String : r['user_a'] as String;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: accent.withOpacity(.14),
-                        child: Icon(Icons.person_add_outlined, size: 18, color: accent),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              incoming ? 'Incoming request' : 'Request sent',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary),
-                            ),
-                            Text(
-                              incoming ? 'Wants to connect on PageClock' : 'Waiting for approval',
-                              style: TextStyle(fontSize: 12, color: muted),
-                            ),
-                          ],
+                final other = (r['user_id'] as String?) ??
+                    (r['user_a'] == myId ? r['user_b'] as String : r['user_a'] as String);
+                final code = (r['friend_code'] as String? ?? '').trim();
+                final displayName = (r['display_name'] as String? ?? '').trim();
+                final name = displayName.isNotEmpty
+                    ? displayName
+                    : (code.isNotEmpty ? code : 'PageClock reader');
+                final avatarUrl = r['avatar_url'] as String?;
+                final timeLabel = _formatRelativeTime(r['updated_at'] as String?);
+                final busyAction = _pendingActionIds.contains('resp:$other');
+                Widget buildActions() {
+                  if (incoming) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        OutlinedButton(
+                          onPressed: busyAction ? null : () => _respond(other, false),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: muted,
+                            side: BorderSide(color: hairline),
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          child: const Text('Decline', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                         ),
-                      ),
-                      if (incoming) ...[
-                        IconButton(
-                          tooltip: 'Decline',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => _respond(other, false),
-                          icon: Icon(Icons.close_rounded, color: muted, size: 20),
-                        ),
+                        const SizedBox(width: 6),
                         FilledButton(
-                          onPressed: () => _respond(other, true),
+                          onPressed: busyAction ? null : () => _respond(other, true),
                           style: FilledButton.styleFrom(
                             backgroundColor: onlineGreen,
                             foregroundColor: Colors.white,
@@ -602,7 +979,97 @@ class _FriendsScreenState extends State<FriendsScreen> {
                           child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                         ),
                       ],
-                    ],
+                    );
+                  }
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: isDark ? Colors.white.withOpacity(.06) : Colors.black.withOpacity(.05),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Pending',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: muted),
+                    ),
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final compact = constraints.maxWidth < 380;
+                      final identity = Row(
+                        children: [
+                          _buildAvatar(
+                            avatarUrl: avatarUrl,
+                            name: name,
+                            textPrimary: textPrimary,
+                            isDark: isDark,
+                            radius: 20,
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textPrimary),
+                                      ),
+                                    ),
+                                    if (timeLabel.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        timeLabel,
+                                        style: TextStyle(fontSize: 11, color: muted),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 3,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (code.isNotEmpty) _buildCodeBadge(code, isDark, hairline, muted),
+                                    Text(
+                                      incoming ? 'Sent you a request' : 'Waiting for approval',
+                                      style: TextStyle(fontSize: 11.5, color: muted),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                      if (compact && incoming) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            identity,
+                            const SizedBox(height: 10),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: buildActions(),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: identity),
+                          const SizedBox(width: 8),
+                          buildActions(),
+                        ],
+                      );
+                    },
                   ),
                 );
               }),
@@ -654,10 +1121,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     title: Text('Share my activity status', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
                     subtitle: Text('Only visible to accepted friends.', style: TextStyle(fontSize: 12, color: muted)),
                     value: showOnline,
-                    onChanged: (value) {
-                      setState(() => showOnline = value);
-                      _pulse();
-                    },
+                    onChanged: _setShowOnline,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text('Discoverable by name', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+                    subtitle: Text('Exact Client ID lookup always works.', style: TextStyle(fontSize: 12, color: muted)),
+                    value: discoverableByName,
+                    onChanged: _setDiscoverableByName,
                   ),
                 ],
               ),
