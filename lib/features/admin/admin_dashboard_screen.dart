@@ -23,7 +23,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     final async = ref.watch(adminDashboardProvider);
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: dark ? const Color(0xFF10111A) : const Color(0xFFF7F8FC),
+      backgroundColor: dark ? const Color(0xFF11161F) : const Color(0xFFFBF7F2),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
         final wide = constraints.maxWidth >= 1050 && constraints.maxHeight >= 620;
         final rail = constraints.maxWidth >= 600 && constraints.maxHeight >= 480;
@@ -34,6 +34,10 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
             extended: wide,
             selectedIndex: selected,
             onDestinationSelected: select,
+            backgroundColor: dark ? const Color(0xFF151C28) : Colors.white,
+            indicatorColor: const Color(0xFFFF7A18).withOpacity(.16),
+            selectedIconTheme: const IconThemeData(color: Color(0xFFFF7A18)),
+            selectedLabelTextStyle: const TextStyle(color: Color(0xFFFF7A18), fontWeight: FontWeight.w800),
             labelType: wide ? NavigationRailLabelType.none : NavigationRailLabelType.selected,
             destinations: [
               for (final item in _destinations)
@@ -169,25 +173,25 @@ class _AdminHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Container(height: 66, padding: EdgeInsets.symmetric(horizontal: wide ? 27 : 15),
-      decoration: BoxDecoration(color: dark ? const Color(0xFF171927) : Colors.white,
-        border: Border(bottom: BorderSide(color: dark ? Colors.white10 : const Color(0xFFE8EAF2)))),
+      decoration: BoxDecoration(color: dark ? const Color(0xFF151C28) : Colors.white,
+        border: Border(bottom: BorderSide(color: dark ? const Color(0xFF263042) : const Color(0xFFEDE5DC)))),
       child: Row(children: [
-        if (!wide) const Icon(Icons.auto_stories_rounded, color: Color(0xFF5146E5)),
+        if (!wide) const Icon(Icons.auto_stories_rounded, color: Color(0xFFFF7A18)),
         if (!wide) const SizedBox(width: 8),
         Expanded(child: Text('PageClock Admin', maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800,
-            color: dark ? Colors.white : const Color(0xFF171A35)))),
+            color: dark ? Colors.white : const Color(0xFF1A1D24)))),
         IconButton(onPressed: onRefresh, tooltip: 'Refresh analytics',
           icon: Icon(Icons.refresh_rounded, color: dark ? Colors.white : const Color(0xFF414761))),
         const SizedBox(width: 6),
         if (!wide)
           IconButton(onPressed: onWorkspace, tooltip: 'Client workspace',
-            icon: const Icon(Icons.exit_to_app_rounded))
+            icon: const Icon(Icons.exit_to_app_rounded, color: Color(0xFFFF7A18)))
         else OutlinedButton.icon(onPressed: onWorkspace,
           icon: const Icon(Icons.person_outline_rounded, size: 17),
           label: const Text('Client workspace'),
-          style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF5146E5),
-            side: const BorderSide(color: Color(0xFFCECBFF)),
+          style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFFF7A18),
+            side: BorderSide(color: const Color(0xFFFF7A18).withOpacity(.45)),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
         ),
       ]),
@@ -224,7 +228,7 @@ class _AdminMetrics extends StatelessWidget {
       final width = (constraints.maxWidth - 12 * (columns - 1)) / columns;
       final cards = [
         _AdminMetric(label: 'Total clients', value: data.totalClients.toString(),
-          icon: Icons.people_alt_outlined, tint: const Color(0xFF5146E5), foot: 'Registered accounts'),
+          icon: Icons.people_alt_outlined, tint: const Color(0xFFFF7A18), foot: 'Registered accounts'),
         _AdminMetric(label: 'Active today', value: data.activeToday.toString(),
           icon: Icons.bolt_rounded, tint: const Color(0xFF16A36A), foot: 'Today'),
         _AdminMetric(label: 'Active · 7 days', value: data.activeSevenDays.toString(),
@@ -294,8 +298,8 @@ class _AdminChartPanel extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Container(width: 34, height: 34, decoration: BoxDecoration(
-            color: const Color(0xFF5146E5).withOpacity(.10), borderRadius: BorderRadius.circular(10)),
-            child: const Icon(Icons.bar_chart_rounded, color: Color(0xFF5146E5), size: 19)),
+            color: const Color(0xFFFF7A18).withOpacity(.10), borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.bar_chart_rounded, color: Color(0xFFFF7A18), size: 19)),
           const SizedBox(width: 10),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('Community focus time', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
@@ -304,7 +308,7 @@ class _AdminChartPanel extends StatelessWidget {
           ])),
           Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(color: const Color(0xFFEFEEFF), borderRadius: BorderRadius.circular(8)),
-            child: const Text('30 DAYS', style: TextStyle(color: Color(0xFF5146E5),
+            child: const Text('30 DAYS', style: TextStyle(color: Color(0xFFFF7A18),
               fontSize: 9, fontWeight: FontWeight.w900))),
         ]),
         const SizedBox(height: 18),
@@ -475,7 +479,7 @@ class _AdminClientDirectoryState extends State<_AdminClientDirectory> {
         ],
         const SizedBox(height: 8),
         Row(children: [
-          const Icon(Icons.lock_outline_rounded, size: 14, color: Color(0xFF5146E5)),
+          const Icon(Icons.lock_outline_rounded, size: 14, color: Color(0xFFFF7A18)),
           const SizedBox(width: 6),
           Expanded(child: Text('Analytics only · private reading notes and session content are never displayed.',
             style: TextStyle(fontSize: 10, color: muted))),
@@ -493,39 +497,41 @@ class _AdminClientRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final muted = dark ? Colors.white70 : const Color(0xFF59647A);
-    return Padding(padding: const EdgeInsets.symmetric(vertical: 8),
-      child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(10),
-        child: Row(children: [
-        CircleAvatar(radius: 18, backgroundColor: const Color(0xFF5146E5).withOpacity(.12),
-          backgroundImage: client.avatarUrl == null || client.avatarUrl!.isEmpty
-            ? null : NetworkImage(client.avatarUrl!),
-          child: client.avatarUrl == null || client.avatarUrl!.isEmpty
-            ? Text(client.name.isEmpty ? '?' : client.name.substring(0, 1).toUpperCase(),
-              style: const TextStyle(color: Color(0xFF5146E5), fontWeight: FontWeight.w900)) : null),
-        const SizedBox(width: 10),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(client.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-          Text('${client.email} · ${client.signupCountryName ?? 'Country unknown'}',
-            maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 10, color: muted)),
-          const SizedBox(height: 3),
-          Text(
-            '${client.sessionCount} synced sessions · ${formatAdminDuration(client.totalFocusMs)} focus · Last active ${_dateTime(client.lastActiveAt)}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 9, color: muted),
-          ),
-        ])),
-        if (MediaQuery.sizeOf(context).width > 540) ...[
-          const SizedBox(width: 13),
-          Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-            decoration: BoxDecoration(color: const Color(0xFFE8F8EF), borderRadius: BorderRadius.circular(8)),
-            child: Text(client.currentStreak.toString() + 'd streak',
-              style: const TextStyle(fontSize: 9, color: Color(0xFF16834A), fontWeight: FontWeight.w900))),
-        ],
-        Icon(Icons.chevron_right_rounded, size: 18, color: muted),
-        ]),
+    return Padding(padding: const EdgeInsets.symmetric(vertical: 6),
+      child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(14),
+        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(children: [
+          _Avatar(url: client.avatarUrl, name: client.name, radius: 20),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(client.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+            Text('${client.email} · ${client.signupCountryName ?? 'Country unknown'}',
+              maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: muted)),
+            const SizedBox(height: 3),
+            Text(
+              '${client.sessionCount} synced sessions · ${formatAdminDuration(client.totalFocusMs)} focus · Last active ${_dateTime(client.lastActiveAt)}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10, color: muted),
+            ),
+          ])),
+          if (MediaQuery.sizeOf(context).width > 540) ...[
+            const SizedBox(width: 13),
+            Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: dark ? const Color(0xFF132B1E) : const Color(0xFFE8F8EF),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFF22C55E).withOpacity(.35)),
+              ),
+              child: Text('${client.currentStreak}d streak',
+                style: const TextStyle(fontSize: 10, color: Color(0xFF22C55E), fontWeight: FontWeight.w800))),
+          ],
+          const SizedBox(width: 4),
+          Icon(Icons.chevron_right_rounded, size: 18, color: muted),
+          ]),
+        ),
       ),
     );
   }
@@ -534,16 +540,25 @@ class _AdminClientRow extends StatelessWidget {
 class _AdminPrivacy extends StatelessWidget {
   const _AdminPrivacy();
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(color: const Color(0xFFEFEEFF), borderRadius: BorderRadius.circular(11)),
-    child: const Row(children: [
-      Icon(Icons.verified_user_outlined, color: Color(0xFF5146E5), size: 17),
-      SizedBox(width: 9),
-      Expanded(child: Text('Privacy first · Only aggregated reading statistics are visible. Streaks use the 10-minute default; custom thresholds are device-local and are not synced to admin analytics.',
-        style: TextStyle(color: Color(0xFF34306F), fontSize: 10, fontWeight: FontWeight.w700))),
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF18202D) : const Color(0xFFFFF4EA),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFF7A18).withOpacity(.28)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.verified_user_outlined, color: Color(0xFFFF7A18), size: 18),
+        const SizedBox(width: 10),
+        Expanded(child: Text(
+          'Privacy first · Only aggregated reading statistics are visible. Streaks use the 10-minute default; custom thresholds stay device-local.',
+          style: TextStyle(color: dark ? const Color(0xFFD6DCE8) : const Color(0xFF5A3B22), fontSize: 11, fontWeight: FontWeight.w600),
+        )),
+      ]),
+    );
+  }
 }
 
 class _AdminCountryPanel extends StatelessWidget {
@@ -664,46 +679,176 @@ class AdminClientDetailScreen extends StatelessWidget {
   const AdminClientDetailScreen({super.key, required this.client});
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final bg = dark ? const Color(0xFF11161F) : const Color(0xFFFBF7F2);
+    final cardBg = dark ? const Color(0xFF18202D) : Colors.white;
+    final border = dark ? const Color(0xFF263042) : const Color(0xFFEDE5DC);
+    final muted = dark ? const Color(0xFF9FB2BC) : const Color(0xFF59647A);
     final entries = client.dailyFocusMs.entries.toList()..sort((a,b) => a.key.compareTo(b.key));
     final points = entries.skip(entries.length > 30 ? entries.length - 30 : 0).map((e) =>
       AdminDailyPoint(DateTime.tryParse(e.key) ?? DateTime.now(), e.value)).toList();
-    return Scaffold(appBar: AppBar(title: const Text('Client analytics')),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
-        Column(children: [
-          _Avatar(url: client.avatarUrl, name: client.name, radius: 38),
-          const SizedBox(height: 12),
-          Text(client.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900)),
-          const SizedBox(height: 4),
-          Text(client.email, style: TextStyle(color: cs.onSurfaceVariant)),
-          Text('Joined ' + _date(client.createdAt), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-        ]),
-        ClientActions(id: client.id, name: client.name),
-        const SizedBox(height: 22),
-        LayoutBuilder(builder: (context, box) => GridView.count(
-          shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: box.maxWidth > 1000 ? 5 : box.maxWidth > 650 ? 3 : 2,
-          crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.7,
-          children: [
-            _Metric('Lifetime focus', formatAdminDuration(client.totalFocusMs), Icons.timer, cs.primary),
-            _Metric('This week', formatAdminDuration(client.weekFocusMs), Icons.date_range, const Color(0xFF0EA5E9)),
-            _Metric('Today', formatAdminDuration(client.todayFocusMs), Icons.today_rounded, const Color(0xFF16A36A)),
-            _Metric('Current streak', client.currentStreak.toString() + ' days', Icons.local_fire_department, const Color(0xFFF97316)),
-            _Metric('Best streak', client.bestStreak.toString() + ' days', Icons.emoji_events, const Color(0xFF8B5CF6)),
-          ])),
-        const SizedBox(height: 18),
-        _Panel(title: 'Daily focus activity', subtitle: 'Based on completed sessions',
-          child: SizedBox(height: 220, child: _Chart(points))),
-        const SizedBox(height: 18),
-        _Panel(title: 'Account activity', subtitle: 'Usage metadata only',
-          child: Column(children: [
-            _Info('Completed sessions', client.sessionCount.toString()),
-            _Info('Last active', _dateTime(client.lastActiveAt)),
-            _Info('Last sign-in', _dateTime(client.lastSignInAt)),
-            _Info('Signup country', client.signupCountryName ?? 'Unknown / not detected'),
-            _Info('Country code', client.signupCountryCode ?? '—'),
-          ])),
-      ]));
+
+    return Scaffold(
+      backgroundColor: bg,
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 36),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Branded Hero Banner (matches Client Profile)
+                Container(
+                  width: double.infinity,
+                  height: 200,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFFF7A18), Color(0xFFEA580C)],
+                    ),
+                  ),
+                  child: SafeArea(
+                    bottom: false,
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 8,
+                          top: 6,
+                          child: IconButton(
+                            tooltip: 'Back',
+                            onPressed: () => Navigator.of(context).maybePop(),
+                            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white, width: 3),
+                              ),
+                              child: _Avatar(url: client.avatarUrl, name: client.name, radius: 46),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  client.name,
+                                  style: TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w900,
+                                    color: dark ? Colors.white : const Color(0xFF1A1D24),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(client.email, style: TextStyle(fontSize: 13, color: muted)),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Joined ${_date(client.createdAt)} · ${client.signupCountryName ?? 'Country unknown'}',
+                                  style: TextStyle(fontSize: 12, color: muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF132B1E),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: const Color(0xFF22C55E).withOpacity(.4)),
+                            ),
+                            child: Text(
+                              '${client.currentStreak}d streak',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF22C55E)),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      ClientActions(id: client.id, name: client.name),
+                      const SizedBox(height: 22),
+                      LayoutBuilder(builder: (context, box) => GridView.count(
+                        shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: box.maxWidth > 860 ? 5 : box.maxWidth > 600 ? 3 : 2,
+                        crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.55,
+                        children: [
+                          _Metric('Lifetime focus', formatAdminDuration(client.totalFocusMs), Icons.timer_rounded, const Color(0xFFFF7A18)),
+                          _Metric('This week', formatAdminDuration(client.weekFocusMs), Icons.date_range_rounded, const Color(0xFF38BDF8)),
+                          _Metric('Today', formatAdminDuration(client.todayFocusMs), Icons.today_rounded, const Color(0xFF22C55E)),
+                          _Metric('Current streak', '${client.currentStreak} days', Icons.local_fire_department_rounded, const Color(0xFFF59E0B)),
+                          _Metric('Best streak', '${client.bestStreak} days', Icons.emoji_events_rounded, const Color(0xFFA78BFA)),
+                        ])),
+                      const SizedBox(height: 20),
+                      Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Daily focus activity', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
+                            const SizedBox(height: 3),
+                            Text('Based on completed synced sessions (last 30 days)', style: TextStyle(fontSize: 11, color: muted)),
+                            const SizedBox(height: 16),
+                            SizedBox(height: 220, child: _Chart(points)),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Account activity', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
+                            const SizedBox(height: 3),
+                            Text('Usage metadata only · private notes are never exposed', style: TextStyle(fontSize: 11, color: muted)),
+                            const SizedBox(height: 12),
+                            _Info('Completed sessions', client.sessionCount.toString()),
+                            _Info('Last active', _dateTime(client.lastActiveAt)),
+                            _Info('Last sign-in', _dateTime(client.lastSignInAt)),
+                            _Info('Signup country', client.signupCountryName ?? 'Unknown / not detected'),
+                            _Info('Country code', client.signupCountryCode ?? '—'),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -728,25 +873,6 @@ class _Metric extends StatelessWidget {
               style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
           ]),
         ]));
-  }
-}
-
-class _Panel extends StatelessWidget {
-  final String title, subtitle;
-  final Widget child;
-  const _Panel({required this.title, required this.subtitle, required this.child});
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(padding: const EdgeInsets.all(17),
-      decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(19),
-        border: Border.all(color: cs.outlineVariant.withOpacity(.7))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
-        const SizedBox(height: 3),
-        Text(subtitle, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
-        const SizedBox(height: 16), child,
-      ]));
   }
 }
 
