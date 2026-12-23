@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/completion_sound_service.dart';
 import '../../core/services/notification_service.dart';
+import '../../core/services/push_token_service.dart';
 
 /// Listens for incoming friend chat messages and raises a privacy-safe alert
 /// ("You have a message from <friend>") with a calm chime. Never displays the
@@ -33,6 +34,8 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier> {
     _unsubscribe();
     _userId = uid;
     if (uid == null) return;
+
+    PushTokenService.initializeAndSync();
 
     _channel = Supabase.instance.client
         .channel('friend-msg-alerts-$uid')

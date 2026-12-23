@@ -43,6 +43,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Failed to clone Flutter 3.47.9" }
           }
 
+          $gsSrc = "C:\Users\Koushik\Music\New folder\pageclock\android\app\google-services.json"
+          if (Test-Path $gsSrc) {
+            Copy-Item -Path $gsSrc -Destination "android\app\google-services.json" -Force
+            Write-Host "Copied local google-services.json for FCM build."
+          }
+
           $keystorePath = Join-Path $env:RUNNER_TEMP "pageclock-release.jks"
           [IO.File]::WriteAllBytes($keystorePath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
           $env:ANDROID_KEYSTORE_PATH = $keystorePath

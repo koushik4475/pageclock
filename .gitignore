@@ -30,3 +30,8 @@ android/app/key.properties
 # Node / Scratch
 node_modules/
 *.log
+
+# Firebase credentials (never commit)
+android/app/google-services.json
+*firebase-adminsdk*.json
+
