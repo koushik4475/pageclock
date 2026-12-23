@@ -1584,15 +1584,46 @@ class FriendChatScreen extends StatefulWidget {
 class _FriendChatScreenState extends State<FriendChatScreen> {
   final input=TextEditingController();
   bool sending=false;
+  bool _initialLoading = true;
+  String? _loadError;
   String? pendingBody, pendingId;
+  List<Map<String, dynamic>> _cachedMessages = [];
   Stream<List<Map<String,dynamic>>>? messagesStream;
   @override void initState() { super.initState(); connect(); }
   void connect() {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return;
+    final threadId = friendThreadId(me, widget.friendId);
+    _fetchMessages(me, threadId);
     messagesStream = Supabase.instance.client.from('friend_chat_messages')
-        .stream(primaryKey:['id']).eq('thread_id', friendThreadId(me,widget.friendId))
+        .stream(primaryKey:['id']).eq('thread_id', threadId)
         .order('created_at',ascending:false).limit(200);
+  }
+
+  Future<void> _fetchMessages(String me, String threadId) async {
+    try {
+      final rows = await Supabase.instance.client
+          .from('friend_chat_messages')
+          .select('id,sender,recipient,body,created_at,thread_id')
+          .eq('thread_id', threadId)
+          .order('created_at', ascending: false)
+          .limit(200);
+      if (!mounted) return;
+      final list = (rows as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      setState(() {
+        _cachedMessages = list;
+        _initialLoading = false;
+        _loadError = null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _initialLoading = false;
+        _loadError = 'Could not load messages. Tap refresh to retry.';
+      });
+    }
   }
   @override void dispose(){input.dispose();super.dispose();}
 
@@ -1625,6 +1656,7 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
       if (!mounted) return;
       if (input.text.trim() == body) input.clear();
       pendingBody = pendingId = null;
+      _fetchMessages(me, friendThreadId(me, widget.friendId));
     } catch (_) {
       if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Message could not be sent.')));
     } finally {if(mounted)setState(()=>sending=false);}
@@ -1747,6 +1779,17 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Refresh messages',
+            onPressed: () {
+              final uid = Supabase.instance.client.auth.currentUser?.id;
+              if (uid != null) {
+                setState(() => _initialLoading = _cachedMessages.isEmpty);
+                _fetchMessages(uid, friendThreadId(uid, widget.friendId));
+              }
+            },
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          IconButton(
             tooltip: 'View profile',
             onPressed: () => openFriendProfile(context, widget.friendId),
             icon: const Icon(Icons.info_outline_rounded),
@@ -1761,7 +1804,31 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
               : StreamBuilder<List<Map<String, dynamic>>>(
                   stream: messagesStream,
                   builder: (context, snapshot) {
-                    if (snapshot.hasError) {
+                    // Merge REST snapshot + Realtime stream so messages load immediately
+                    // even when Realtime disconnects or wakes from background.
+                    final byId = <String, Map<String, dynamic>>{};
+                    for (final m in _cachedMessages) {
+                      final id = m['id']?.toString();
+                      if (id != null) byId[id] = m;
+                    }
+                    if (snapshot.hasData) {
+                      for (final m in snapshot.data!) {
+                        final id = m['id']?.toString();
+                        if (id != null) byId[id] = m;
+                      }
+                    }
+                    final messages = byId.values
+                        .where((m) =>
+                            (m['sender'] == me && m['recipient'] == widget.friendId) ||
+                            (m['sender'] == widget.friendId && m['recipient'] == me))
+                        .toList()
+                      ..sort((a, b) => (b['created_at'] as String? ?? '')
+                          .compareTo(a['created_at'] as String? ?? ''));
+
+                    if (messages.isEmpty && _initialLoading && !snapshot.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (messages.isEmpty && _loadError != null && snapshot.hasError) {
                       return Center(
                         child: TextButton(
                           onPressed: () => setState(connect),
@@ -1769,14 +1836,6 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                         ),
                       );
                     }
-                    if (!snapshot.hasData) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final messages = snapshot.data!
-                        .where((m) =>
-                            (m['sender'] == me && m['recipient'] == widget.friendId) ||
-                            (m['sender'] == widget.friendId && m['recipient'] == me))
-                        .toList();
                     if (messages.isEmpty) {
                       return Center(
                         child: Column(
