@@ -7,6 +7,7 @@ import '../../core/services/completion_sound_service.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/push_token_service.dart';
 import '../../core/settings/app_settings.dart';
+import 'friend_unread_provider.dart';
 
 /// Listens for incoming friend chat messages and friend requests and raises a
 /// privacy-safe alert with a calm chime. Never displays message bodies in
@@ -92,7 +93,12 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (uid == _userId) return;
     _unsubscribe();
     _userId = uid;
-    if (uid == null) return;
+    if (uid == null) {
+      _safeUnreadNotifier()?.reset();
+      return;
+    }
+
+    _safeUnreadNotifier()?.refreshFromServer();
 
     PushTokenService.initializeAndSync(
       notificationsEnabled: _notificationsEnabled(),
@@ -167,6 +173,16 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     return _lookupDisplayName(userId, fallback);
   }
 
+  FriendUnreadNotifier? _safeUnreadNotifier() {
+    if (!mounted) return null;
+    try {
+      return ProviderScope.containerOf(context, listen: false)
+          .read(friendUnreadProvider.notifier);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _onIncoming(Map<String, dynamic> record) async {
     final id = record['id'] as String?;
     final sender = record['sender'] as String?;
@@ -174,6 +190,8 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (_seenIds.length > _maxSeenEntries) {
       _seenIds.remove(_seenIds.first);
     }
+    // Always update unread count badge even if alerts are muted or app is paused.
+    _safeUnreadNotifier()?.incrementFrom(sender);
     if (!_notificationsEnabled()) return;
     if (_isAndroid && !_appResumed) return;
 
@@ -218,6 +236,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (_seenRequestKeys.length > _maxSeenEntries) {
       _seenRequestKeys.remove(_seenRequestKeys.first);
     }
+    _safeUnreadNotifier()?.refreshFromServer();
     if (!_notificationsEnabled()) return;
     if (_isAndroid && !_appResumed) return;
 

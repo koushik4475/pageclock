@@ -29,6 +29,7 @@ import 'features/calendar/calendar_screen.dart';
 import 'features/calls/incoming_call_listener.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/friends/friend_message_notifier.dart';
+import 'features/friends/friend_unread_provider.dart';
 import 'features/friends/friends_screen.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
 import 'features/profile/client_profile_screen.dart';
@@ -559,6 +560,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                       selectedIndex,
                       colors,
                       () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FriendsScreen())),
+                      badgeCount: ref.watch(friendUnreadProvider).totalBadgeCount,
                     ),
                   _buildSidebarItem(4, 'Settings', Icons.settings_outlined, selectedIndex, colors, () => navigate(4)),
                   const Spacer(),
@@ -698,8 +700,9 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     IconData icon,
     int currentIndex,
     ColorScheme colors,
-    VoidCallback onTap,
-  ) {
+    VoidCallback onTap, {
+    int badgeCount = 0,
+  }) {
     final selected = currentIndex == index;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -721,14 +724,37 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                     color: selected ? colors.primary : colors.onSurfaceVariant,
                   ),
                   const SizedBox(width: 12),
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                      color: selected ? colors.onSurface : colors.onSurfaceVariant,
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        color: selected ? colors.onSurface : colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
+                  if (badgeCount > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      constraints: const BoxConstraints(minWidth: 20),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF7A18),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        badgeCount > 99 ? '99+' : '$badgeCount',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          height: 1.1,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/engine/stopwatch_engine.dart';
@@ -12,6 +13,7 @@ import 'reading_desk_artwork.dart';
 import '../../stats/stats_engine.dart';
 import '../admin/client_operations.dart';
 import '../auth/domain/auth_models.dart';
+import '../friends/friend_unread_provider.dart';
 import '../friends/friends_screen.dart';
 
 /// Responsive home dashboard using only data already tracked by PageClock.
@@ -313,16 +315,57 @@ class _DashboardHeader extends StatelessWidget {
             constraints: const BoxConstraints.tightFor(width: 44, height: 44),
             padding: EdgeInsets.zero,
           ),
-          IconButton(
-            tooltip: 'Friends & chat',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const FriendsScreen()),
-            ),
-            icon: const Icon(Icons.people_outline),
-            color: colors.onSurfaceVariant,
-            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-            padding: EdgeInsets.zero,
+          Consumer(
+            builder: (context, ref, _) {
+              final badge = ref.watch(friendUnreadProvider).totalBadgeCount;
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  IconButton(
+                    tooltip: badge > 0
+                        ? 'Friends & chat ($badge unread)'
+                        : 'Friends & chat',
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const FriendsScreen()),
+                    ),
+                    icon: const Icon(Icons.people_outline),
+                    color: colors.onSurfaceVariant,
+                    constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+                    padding: EdgeInsets.zero,
+                  ),
+                  if (badge > 0)
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFF7A18),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: colors.surface,
+                              width: 1.5,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            badge > 99 ? '99+' : '$badge',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              height: 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ],
         IconButton(

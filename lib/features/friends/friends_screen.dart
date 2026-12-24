@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../calls/audio_call_screen.dart';
+import 'friend_unread_provider.dart';
 import 'friends_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -488,10 +490,22 @@ class _FriendsScreenState extends State<FriendsScreen> {
     final pendingLinks = requestsFromRpc
         ? requestRows
         : links.where((r) => r['status'] == 'pending').toList();
+    final incomingCount = pendingLinks.where((r) => r['requester'] != myId).length;
+    final unreadState = (() {
+      try {
+        return ProviderScope.containerOf(context, listen: false)
+            .read(friendUnreadProvider);
+      } catch (_) {
+        return const FriendUnreadState();
+      }
+    })();
     final acceptedLinks = links.where((r) => r['status'] == 'accepted').toList()
       ..sort((a, b) {
         final idA = a['user_a'] == myId ? a['user_b'] as String : a['user_a'] as String;
         final idB = b['user_a'] == myId ? b['user_b'] as String : b['user_a'] as String;
+        final uA = unreadState.unreadFor(idA) > 0 ? 0 : 1;
+        final uB = unreadState.unreadFor(idB) > 0 ? 0 : 1;
+        if (uA != uB) return uA.compareTo(uB);
         final onA = _isOnline(profiles[idA]) ? 0 : 1;
         final onB = _isOnline(profiles[idB]) ? 0 : 1;
         return onA.compareTo(onB);
@@ -500,7 +514,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     Widget buildSegmentedTabs() {
       final labels = [
         'Friends',
-        pendingLinks.isEmpty ? 'Requests' : 'Requests (${pendingLinks.length})',
+        incomingCount == 0 ? 'Requests' : 'Requests ($incomingCount)',
         'Privacy',
       ];
       return Container(
@@ -870,6 +884,33 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                       ),
                                     ],
                                   ),
+                                ),
+                                Consumer(
+                                  builder: (context, ref, _) {
+                                    final count = ref.watch(friendUnreadProvider).unreadFor(other);
+                                    if (count <= 0) return const SizedBox.shrink();
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFFF7A18),
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          count > 99 ? '99+' : '$count',
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                            height: 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                                 IconButton(
                                   tooltip: 'View profile',
@@ -2062,7 +2103,19 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
   String? pendingBody, pendingId;
   List<Map<String, dynamic>> _cachedMessages = [];
   Stream<List<Map<String,dynamic>>>? messagesStream;
-  @override void initState() { super.initState(); connect(); }
+  @override void initState() {
+    super.initState();
+    connect();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        final notifier = ProviderScope.containerOf(context, listen: false)
+            .read(friendUnreadProvider.notifier);
+        notifier.setActiveFriend(widget.friendId);
+        notifier.markRead(widget.friendId);
+      } catch (_) {}
+    });
+  }
   void connect() {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return;
@@ -2098,7 +2151,15 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
       });
     }
   }
-  @override void dispose(){input.dispose();super.dispose();}
+  @override void dispose(){
+    try {
+      ProviderScope.containerOf(context, listen: false)
+          .read(friendUnreadProvider.notifier)
+          .setActiveFriend(null);
+    } catch (_) {}
+    input.dispose();
+    super.dispose();
+  }
 
   String _initials(String name) {
     final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
