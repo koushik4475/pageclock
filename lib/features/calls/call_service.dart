@@ -1,56 +1,14 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-class CallSession {
-  const CallSession({
-    required this.id,
-    required this.roomName,
-    required this.callerId,
-    required this.calleeId,
-    required this.status,
-    this.createdAt,
-    this.answeredAt,
-    this.endedAt,
-  });
-
-  final String id;
-  final String roomName;
-  final String callerId;
-  final String calleeId;
-  final String status;
-  final DateTime? createdAt;
-  final DateTime? answeredAt;
-  final DateTime? endedAt;
-
-  bool get isRinging => status == 'ringing';
-  bool get isActive => status == 'active';
-  bool get isTerminal =>
-      status == 'ended' ||
-      status == 'declined' ||
-      status == 'missed' ||
-      status == 'cancelled';
-
-  factory CallSession.fromJson(Map<String, dynamic> json) {
-    return CallSession(
-      id: json['id'] as String,
-      roomName: json['room_name'] as String,
-      callerId: json['caller_id'] as String,
-      calleeId: json['callee_id'] as String,
-      status: (json['status'] as String?) ?? 'ringing',
-      createdAt: DateTime.tryParse((json['created_at'] as String?) ?? ''),
-      answeredAt: DateTime.tryParse((json['answered_at'] as String?) ?? ''),
-      endedAt: DateTime.tryParse((json['ended_at'] as String?) ?? ''),
-    );
-  }
-}
-
+/// Ephemeral LiveKit join credentials — calls are NEVER stored in the database.
 class CallJoinPayload {
   const CallJoinPayload({
-    required this.call,
+    required this.roomName,
     required this.url,
     required this.token,
   });
 
-  final CallSession call;
+  final String roomName;
   final String url;
   final String token;
 }
@@ -63,42 +21,100 @@ class CallServiceException implements Exception {
   String toString() => message;
 }
 
+/// Ephemeral call signaling using Supabase Realtime Broadcast + Edge Function
+/// JWT minting. Zero call records are persisted to Postgres.
 class CallService {
   CallService._();
 
   static SupabaseClient get _client => Supabase.instance.client;
 
-  static Future<CallJoinPayload> startAudioCall(String calleeId) async {
-    return _invokeJoin(
+  static String signalChannelName(String userId) => 'call-signal-$userId';
+
+  static Future<CallJoinPayload> startAudioCall({
+    required String calleeId,
+    required String callerName,
+    String? callerAvatarUrl,
+  }) async {
+    final payload = await _invokeJoin(
       body: {
         'action': 'start',
         'calleeId': calleeId,
-        'callType': 'audio',
       },
     );
+    final callerId = _client.auth.currentUser?.id;
+    if (callerId != null) {
+      await sendSignal(
+        targetUserId: calleeId,
+        event: 'ring',
+        payload: {
+          'roomName': payload.roomName,
+          'callerId': callerId,
+          'callerName': callerName,
+          'callerAvatar': callerAvatarUrl ?? '',
+        },
+      );
+    }
+    return payload;
   }
 
-  static Future<CallJoinPayload> joinCall(String callId) async {
-    return _invokeJoin(
+  static Future<CallJoinPayload> joinCall({
+    required String roomName,
+    required String peerId,
+  }) async {
+    final payload = await _invokeJoin(
       body: {
         'action': 'join',
-        'callId': callId,
+        'roomName': roomName,
+        'peerId': peerId,
       },
     );
+    await sendSignal(
+      targetUserId: peerId,
+      event: 'accept',
+      payload: {'roomName': roomName},
+    );
+    return payload;
   }
 
-  static Future<void> endCall(String callId, {String? reason}) async {
+  static Future<void> endCall({
+    required String peerId,
+    required String roomName,
+    String reason = 'ended',
+  }) async {
+    await sendSignal(
+      targetUserId: peerId,
+      event: 'end',
+      payload: {'roomName': roomName, 'reason': reason},
+    );
     try {
       await _client.functions.invoke(
         'call-token',
         body: {
           'action': 'end',
-          'callId': callId,
-          if (reason != null) 'reason': reason,
+          'peerId': peerId,
+          'roomName': roomName,
+          'reason': reason,
         },
       );
     } catch (_) {
-      // Best-effort cleanup; never crash on hangup.
+      // Best-effort push dismissal; never crash on hangup.
+    }
+  }
+
+  static Future<void> sendSignal({
+    required String targetUserId,
+    required String event,
+    required Map<String, dynamic> payload,
+  }) async {
+    final channel = _client.channel(signalChannelName(targetUserId));
+    try {
+      await channel.sendBroadcastMessage(event: event, payload: payload);
+    } catch (_) {
+      // Ephemeral best-effort broadcast.
+    } finally {
+      try {
+        await _client.removeChannel(channel);
+      } catch (_) {}
     }
   }
 
@@ -114,12 +130,12 @@ class CallService {
         if (err != null && err.isNotEmpty) {
           throw CallServiceException(err);
         }
-        final callMap = map['call'];
+        final roomName = map['roomName'] as String?;
         final url = map['url'] as String?;
         final token = map['token'] as String?;
-        if (callMap is Map && url != null && token != null) {
+        if (roomName != null && url != null && token != null) {
           return CallJoinPayload(
-            call: CallSession.fromJson(Map<String, dynamic>.from(callMap)),
+            roomName: roomName,
             url: url,
             token: token,
           );

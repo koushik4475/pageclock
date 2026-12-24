@@ -1,12 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/completion_sound_service.dart';
+import '../../core/services/notification_service.dart';
 import 'audio_call_screen.dart';
 import 'call_service.dart';
 
-/// Listens for incoming audio calls via Supabase Realtime and displays an
-/// Instagram-style Accept / Decline overlay while the app is open.
+/// Listens for ephemeral incoming audio call broadcasts (ZERO DB storage!) and
+/// pops a **full-screen** Instagram-style Accept / Decline screen.
 class IncomingCallListener extends StatefulWidget {
   const IncomingCallListener({super.key, required this.child});
   final Widget child;
@@ -15,13 +17,32 @@ class IncomingCallListener extends StatefulWidget {
   State<IncomingCallListener> createState() => _IncomingCallListenerState();
 }
 
-class _IncomingCallListenerState extends State<IncomingCallListener> {
+class _IncomingCallListenerState extends State<IncomingCallListener>
+    with WidgetsBindingObserver {
   RealtimeChannel? _channel;
   String? _userId;
-  CallSession? _incoming;
+  String? _activeRoomName;
+  String _callerId = '';
   String _callerName = 'Friend';
   String? _callerAvatar;
-  final Set<String> _handledIds = {};
+  bool _appResumed = true;
+
+  static bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed ||
+            WidgetsBinding.instance.lifecycleState == null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+  }
 
   @override
   void didChangeDependencies() {
@@ -38,89 +59,86 @@ class _IncomingCallListenerState extends State<IncomingCallListener> {
     if (uid == null) return;
 
     _channel = Supabase.instance.client
-        .channel('incoming-calls-$uid')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.insert,
-          schema: 'public',
-          table: 'calls',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'callee_id',
-            value: uid,
-          ),
-          callback: (payload) => _onIncoming(payload.newRecord),
+        .channel(CallService.signalChannelName(uid))
+        .onBroadcast(
+          event: 'ring',
+          callback: (payload) => _onRing(payload),
         )
-        .onPostgresChanges(
-          event: PostgresChangeEvent.update,
-          schema: 'public',
-          table: 'calls',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'callee_id',
-            value: uid,
-          ),
-          callback: (payload) => _onUpdated(payload.newRecord),
+        .onBroadcast(
+          event: 'end',
+          callback: (payload) => _onEnd(payload),
         )
         .subscribe();
   }
 
-  Future<void> _onIncoming(Map<String, dynamic> record) async {
-    final call = CallSession.fromJson(record);
-    if (!call.isRinging || !_handledIds.add(call.id)) return;
-    if (_incoming != null) return;
+  Future<void> _onRing(Map<String, dynamic> payload) async {
+    final roomName = payload['roomName'] as String?;
+    final callerId = payload['callerId'] as String?;
+    if (roomName == null || callerId == null || callerId == _userId) return;
+    if (_activeRoomName != null) return;
 
-    String name = 'Friend';
-    String? avatar;
-    try {
-      final profile = await Supabase.instance.client
-          .from('friend_profiles')
-          .select('display_name, avatar_url')
-          .eq('user_id', call.callerId)
-          .maybeSingle();
-      final fetchedName = (profile?['display_name'] as String?)?.trim();
-      if (fetchedName != null && fetchedName.isNotEmpty) name = fetchedName;
-      avatar = profile?['avatar_url'] as String?;
-    } catch (_) {}
+    var name = (payload['callerName'] as String?)?.trim() ?? '';
+    var avatar = (payload['callerAvatar'] as String?)?.trim();
+    if (name.isEmpty) name = 'Friend';
+    if (avatar != null && avatar.isEmpty) avatar = null;
 
     if (!mounted) return;
     setState(() {
-      _incoming = call;
+      _activeRoomName = roomName;
+      _callerId = callerId;
       _callerName = name;
       _callerAvatar = avatar;
     });
-    CompletionSoundService.playCalmChime();
+
+    if (_isAndroid && !_appResumed) {
+      await NotificationService.showIncomingCallAlert(callerName: name);
+    } else {
+      CompletionSoundService.playCalmChime();
+    }
   }
 
-  void _onUpdated(Map<String, dynamic> record) {
-    final current = _incoming;
-    if (current == null) return;
-    if (record['id'] != current.id) return;
-    final status = record['status'] as String?;
-    if (status != null && status != 'ringing' && mounted) {
-      setState(() => _incoming = null);
+  void _onEnd(Map<String, dynamic> payload) {
+    final roomName = payload['roomName'] as String?;
+    if (_activeRoomName == null) return;
+    if (roomName != null && roomName != _activeRoomName) return;
+    NotificationService.cancelIncomingCallAlert();
+    if (mounted) {
+      setState(() => _activeRoomName = null);
     }
   }
 
   Future<void> _accept() async {
-    final call = _incoming;
-    final name = _callerName;
-    final avatar = _callerAvatar;
-    if (call == null) return;
-    setState(() => _incoming = null);
+    final roomName = _activeRoomName;
+    final callerId = _callerId;
+    final callerName = _callerName;
+    final callerAvatar = _callerAvatar;
+    if (roomName == null || callerId.isEmpty) return;
+
+    NotificationService.cancelIncomingCallAlert();
+    setState(() => _activeRoomName = null);
+
     await openAudioCallScreen(
       context,
-      peerId: call.callerId,
-      peerName: name,
-      peerAvatarUrl: avatar,
-      incomingCallId: call.id,
+      peerId: callerId,
+      peerName: callerName,
+      peerAvatarUrl: callerAvatar,
+      incomingRoomName: roomName,
     );
   }
 
   Future<void> _decline() async {
-    final call = _incoming;
-    if (call == null) return;
-    setState(() => _incoming = null);
-    await CallService.endCall(call.id, reason: 'declined');
+    final roomName = _activeRoomName;
+    final callerId = _callerId;
+    if (roomName == null) return;
+
+    NotificationService.cancelIncomingCallAlert();
+    setState(() => _activeRoomName = null);
+
+    await CallService.endCall(
+      peerId: callerId,
+      roomName: roomName,
+      reason: 'declined',
+    );
   }
 
   String _initials(String name) {
@@ -132,126 +150,201 @@ class _IncomingCallListenerState extends State<IncomingCallListener> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _channel?.unsubscribe();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final incoming = _incoming;
+    final active = _activeRoomName != null;
     final hasAvatar =
         _callerAvatar != null && _callerAvatar!.startsWith('https://');
+
     return Stack(
       children: [
         widget.child,
-        if (incoming != null)
-          Positioned(
-            top: 16,
-            left: 16,
-            right: 16,
-            child: SafeArea(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: Material(
-                    color: const Color(0xFF18202D),
-                    elevation: 14,
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
+        if (active)
+          Positioned.fill(
+            child: Material(
+              color: const Color(0xFF0D121A),
+              child: SafeArea(
+                child: Column(
+                  children: [
+                    const SizedBox(height: 28),
+                    Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
+                        horizontal: 14,
+                        vertical: 6,
                       ),
                       decoration: BoxDecoration(
+                        color: const Color(0xFFFF7A18).withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(
-                          color: const Color(0xFFFF7A18).withValues(alpha: 0.45),
+                          color: const Color(0xFFFF7A18).withValues(alpha: 0.4),
                         ),
                       ),
-                      child: Row(
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          ClipOval(
-                            child: Container(
-                              width: 48,
-                              height: 48,
-                              color: const Color(0xFF253042),
-                              alignment: Alignment.center,
-                              child: hasAvatar
-                                  ? Image.network(
-                                      _callerAvatar!,
-                                      width: 48,
-                                      height: 48,
-                                      fit: BoxFit.cover,
-                                      webHtmlElementStrategy:
-                                          WebHtmlElementStrategy.prefer,
-                                      errorBuilder: (_, __, ___) => Text(
-                                        _initials(_callerName),
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    )
-                                  : Text(
-                                      _initials(_callerName),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                            ),
+                          Icon(
+                            Icons.graphic_eq_rounded,
+                            size: 16,
+                            color: Color(0xFFFF7A18),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _callerName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                const Text(
-                                  'Incoming audio call…',
-                                  style: TextStyle(
-                                    color: Color(0xFFFF7A18),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
+                          SizedBox(width: 6),
+                          Text(
+                            'Incoming audio call',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFFF7A18),
                             ),
-                          ),
-                          IconButton.filled(
-                            tooltip: 'Decline',
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0xFFEF4444),
-                              foregroundColor: Colors.white,
-                            ),
-                            onPressed: _decline,
-                            icon: const Icon(Icons.call_end_rounded, size: 20),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filled(
-                            tooltip: 'Accept',
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0xFF22C55E),
-                              foregroundColor: Colors.white,
-                            ),
-                            onPressed: _accept,
-                            icon: const Icon(Icons.call_rounded, size: 20),
                           ),
                         ],
                       ),
                     ),
-                  ),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFF22C55E).withValues(alpha: 0.5),
+                          width: 3,
+                        ),
+                      ),
+                      child: ClipOval(
+                        child: Container(
+                          width: 132,
+                          height: 132,
+                          color: const Color(0xFF253042),
+                          alignment: Alignment.center,
+                          child: hasAvatar
+                              ? Image.network(
+                                  _callerAvatar!,
+                                  width: 132,
+                                  height: 132,
+                                  fit: BoxFit.cover,
+                                  webHtmlElementStrategy:
+                                      WebHtmlElementStrategy.prefer,
+                                  errorBuilder: (_, __, ___) => Text(
+                                    _initials(_callerName),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 42,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                )
+                              : Text(
+                                  _initials(_callerName),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 42,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        _callerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 28,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'PageClock Audio • Not recorded or stored',
+                      style: TextStyle(
+                        color: Color(0xFF8B98AC),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const Spacer(flex: 2),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 48, left: 40, right: 40),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Material(
+                                color: const Color(0xFFEF4444),
+                                shape: const CircleBorder(),
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: _decline,
+                                  child: const SizedBox(
+                                    width: 72,
+                                    height: 72,
+                                    child: Icon(
+                                      Icons.call_end_rounded,
+                                      color: Colors.white,
+                                      size: 32,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Decline',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Material(
+                                color: const Color(0xFF22C55E),
+                                shape: const CircleBorder(),
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: _accept,
+                                  child: const SizedBox(
+                                    width: 72,
+                                    height: 72,
+                                    child: Icon(
+                                      Icons.call_rounded,
+                                      color: Colors.white,
+                                      size: 32,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Accept',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

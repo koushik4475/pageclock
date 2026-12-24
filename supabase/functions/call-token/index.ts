@@ -1,11 +1,15 @@
-// LiveKit 1:1 audio call signaling & short-lived JWT issuer for PageClock.
+// Ephemeral LiveKit 1:1 audio call JWT issuer & push wake-up for PageClock.
+// ZERO call rows are stored in the database — signaling is purely ephemeral
+// via Supabase Realtime Broadcast + FCM high-priority data messages.
 //
 // Required Supabase secrets:
 //   SUPABASE_URL
 //   SUPABASE_SERVICE_ROLE_KEY
-//   LIVEKIT_URL         (e.g. wss://your-project.livekit.cloud)
+//   LIVEKIT_URL
 //   LIVEKIT_API_KEY
 //   LIVEKIT_API_SECRET
+// Optional (for waking backgrounded/locked Android phones):
+//   FCM_SERVICE_ACCOUNT_JSON
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -75,6 +79,119 @@ async function mintLiveKitToken(opts: {
   return `${unsigned}.${base64UrlEncode(sig)}`;
 }
 
+async function getGoogleAccessToken(sa: {
+  client_email: string;
+  private_key: string;
+}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(
+    new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })),
+  );
+  const payload = base64UrlEncode(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: "https://www.googleapis.com/auth/firebase.messaging",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: now,
+        exp: now + 3600,
+      }),
+    ),
+  );
+  const unsigned = `${header}.${payload}`;
+  const pemBody = sa.private_key
+    .replace(/-----BEGIN PRIVATE KEY-----/, "")
+    .replace(/-----END PRIVATE KEY-----/, "")
+    .replace(/\s+/g, "");
+  const keyBytes = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
+  const cryptoKey = await crypto.subtle.importKey(
+    "pkcs8",
+    keyBytes,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("RSASSA-PKCS1-v1_5", cryptoKey, new TextEncoder().encode(unsigned)),
+  );
+  const jwt = `${unsigned}.${base64UrlEncode(sig)}`;
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: jwt,
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`OAuth token failed: ${res.status}`);
+  const data = await res.json();
+  return data.access_token as string;
+}
+
+async function sendEphemeralCallPush(
+  admin: ReturnType<typeof createClient>,
+  recipientId: string,
+  opts: {
+    data: Record<string, string>;
+    title?: string;
+    body?: string;
+  },
+) {
+  const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
+  if (!saRaw) return;
+  try {
+    const sa = JSON.parse(saRaw);
+    const { data: tokenRows } = await admin
+      .from("user_push_tokens")
+      .select("token")
+      .eq("user_id", recipientId)
+      .limit(20);
+    if (!tokenRows || tokenRows.length === 0) return;
+
+    const accessToken = await getGoogleAccessToken(sa);
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
+
+    await Promise.allSettled(
+      tokenRows.map(async (row) => {
+        const message: Record<string, unknown> = {
+          token: row.token,
+          data: opts.data,
+          android: {
+            priority: "HIGH",
+            ttl: "35s",
+            ...(opts.title
+              ? {
+                  notification: {
+                    channel_id: "pageclock_incoming_calls_v1",
+                    sound: "calm",
+                    visibility: "PRIVATE",
+                    title: opts.title,
+                    body: opts.body ?? "",
+                  },
+                }
+              : {}),
+          },
+        };
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ message }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.status === 404 || res.status === 410) {
+          await admin.from("user_push_tokens").delete().eq("token", row.token);
+        }
+      }),
+    );
+  } catch (err) {
+    console.warn("ephemeral call push skipped:", err);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method Not Allowed" }, 405);
@@ -102,40 +219,18 @@ Deno.serve(async (req) => {
 
   try {
     if (action === "end") {
-      const callId = String(body?.callId ?? "").trim();
-      const reason = String(body?.reason ?? "ended").trim();
-      if (!callId) return json({ error: "callId is required" }, 400);
-
-      const { data: call, error: fetchErr } = await admin
-        .from("calls")
-        .select("*")
-        .eq("id", callId)
-        .maybeSingle();
-      if (fetchErr || !call) return json({ error: "Call not found" }, 404);
-      if (call.caller_id !== user.id && call.callee_id !== user.id) {
-        return json({ error: "Forbidden" }, 403);
+      const peerId = String(body?.peerId ?? "").trim();
+      const roomName = String(body?.roomName ?? "").trim();
+      if (peerId && roomName) {
+        await sendEphemeralCallPush(admin, peerId, {
+          data: {
+            type: "call_ended",
+            roomName,
+            reason: String(body?.reason ?? "ended"),
+          },
+        });
       }
-
-      const allowed = new Set(["ended", "declined", "missed", "cancelled"]);
-      const nextStatus = allowed.has(reason)
-        ? reason
-        : call.status === "ringing"
-          ? call.caller_id === user.id
-            ? "cancelled"
-            : "declined"
-          : "ended";
-
-      const { data: updated, error: updErr } = await admin
-        .from("calls")
-        .update({
-          status: nextStatus,
-          ended_at: new Date().toISOString(),
-        })
-        .eq("id", callId)
-        .select()
-        .single();
-      if (updErr) throw updErr;
-      return json({ call: updated });
+      return json({ ok: true });
     }
 
     const livekitUrl = Deno.env.get("LIVEKIT_URL")?.trim();
@@ -143,21 +238,26 @@ Deno.serve(async (req) => {
     const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")?.trim();
     if (!livekitUrl || !apiKey || !apiSecret) {
       return json(
-        { error: "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets." },
+        {
+          error:
+            "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets.",
+        },
         503,
       );
     }
 
     const { data: profile } = await admin
       .from("friend_profiles")
-      .select("display_name")
+      .select("display_name, avatar_url")
       .eq("user_id", user.id)
       .maybeSingle();
-    const displayName = String(profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user");
+    const displayName = String(
+      profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+    );
+    const avatarUrl = String(profile?.avatar_url ?? "");
 
     if (action === "start") {
       const calleeId = String(body?.calleeId ?? "").trim();
-      const callType = "audio";
       if (!calleeId || calleeId === user.id) {
         return json({ error: "Invalid calleeId" }, 400);
       }
@@ -174,18 +274,47 @@ Deno.serve(async (req) => {
       }
 
       const roomName = `pc-${crypto.randomUUID()}`;
-      const { data: call, error: insErr } = await admin
-        .from("calls")
-        .insert({
-          room_name: roomName,
-          caller_id: user.id,
-          callee_id: calleeId,
-          call_type: callType,
-          status: "ringing",
-        })
-        .select()
-        .single();
-      if (insErr) throw insErr;
+      const token = await mintLiveKitToken({
+        apiKey,
+        apiSecret,
+        identity: user.id,
+        name: displayName,
+        roomName,
+      });
+
+      // Wake callee's Android phone via ephemeral high-priority FCM push (no DB write!)
+      await sendEphemeralCallPush(admin, calleeId, {
+        title: displayName,
+        body: "Incoming audio call…",
+        data: {
+          type: "incoming_call",
+          roomName,
+          callerId: user.id,
+          callerName: displayName,
+          callerAvatar: avatarUrl,
+        },
+      });
+
+      return json({ roomName, url: livekitUrl, token });
+    }
+
+    if (action === "join") {
+      const roomName = String(body?.roomName ?? "").trim();
+      const peerId = String(body?.peerId ?? "").trim();
+      if (!roomName || !roomName.startsWith("pc-") || !peerId) {
+        return json({ error: "Invalid roomName or peerId" }, 400);
+      }
+
+      const [userA, userB] = user.id < peerId ? [user.id, peerId] : [peerId, user.id];
+      const { data: link } = await admin
+        .from("friend_links")
+        .select("status")
+        .eq("user_a", userA)
+        .eq("user_b", userB)
+        .maybeSingle();
+      if (!link || link.status !== "accepted") {
+        return json({ error: "You can only join calls with accepted friends." }, 403);
+      }
 
       const token = await mintLiveKitToken({
         apiKey,
@@ -195,50 +324,7 @@ Deno.serve(async (req) => {
         roomName,
       });
 
-      return json({ call, url: livekitUrl, token });
-    }
-
-    if (action === "join") {
-      const callId = String(body?.callId ?? "").trim();
-      if (!callId) return json({ error: "callId is required" }, 400);
-
-      const { data: call, error: fetchErr } = await admin
-        .from("calls")
-        .select("*")
-        .eq("id", callId)
-        .maybeSingle();
-      if (fetchErr || !call) return json({ error: "Call not found" }, 404);
-      if (call.caller_id !== user.id && call.callee_id !== user.id) {
-        return json({ error: "Forbidden" }, 403);
-      }
-      if (call.status !== "ringing" && call.status !== "active") {
-        return json({ error: "Call is no longer active." }, 409);
-      }
-
-      let latestCall = call;
-      if (call.callee_id === user.id && call.status === "ringing") {
-        const { data: updated, error: updErr } = await admin
-          .from("calls")
-          .update({
-            status: "active",
-            answered_at: new Date().toISOString(),
-          })
-          .eq("id", callId)
-          .select()
-          .single();
-        if (updErr) throw updErr;
-        latestCall = updated;
-      }
-
-      const token = await mintLiveKitToken({
-        apiKey,
-        apiSecret,
-        identity: user.id,
-        name: displayName,
-        roomName: latestCall.room_name,
-      });
-
-      return json({ call: latestCall, url: livekitUrl, token });
+      return json({ roomName, url: livekitUrl, token });
     }
 
     return json({ error: "Unsupported action" }, 400);

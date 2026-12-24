@@ -21,8 +21,10 @@ class NotificationService {
   static int _nextMsgId = 0;
   static int _nextReqId = 0;
   static final Set<int> _activeFriendAlertIds = {};
+  static const _incomingCallId = 300001;
   static const String friendMessagesChannelId = 'pageclock_friend_messages_v2';
   static const String friendRequestsChannelId = 'pageclock_friend_requests_v1';
+  static const String incomingCallsChannelId = 'pageclock_incoming_calls_v1';
   static bool _initialized = false;
   static bool _timezoneReady = false;
   static String? _lastTimerState;
@@ -62,6 +64,16 @@ class NotificationService {
           'Friend requests',
           description: 'Alerts when someone sends you a friend request.',
           importance: Importance.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          incomingCallsChannelId,
+          'Incoming audio calls',
+          description: 'Full-screen alerts for incoming PageClock audio calls.',
+          importance: Importance.max,
           playSound: true,
           sound: RawResourceAndroidNotificationSound('calm'),
         ),
@@ -252,6 +264,40 @@ class NotificationService {
         category: AndroidNotificationCategory.message,
       )),
     );
+  }
+
+  static Future<void> showIncomingCallAlert({
+    required String callerName,
+  }) async {
+    if (!_android || !_initialized) return;
+    if (!await areNotificationsEnabled()) return;
+    final safeName = callerName.trim().isEmpty ? 'A friend' : callerName.trim();
+    await _plugin.show(
+      _incomingCallId,
+      safeName,
+      'Incoming audio call…',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          incomingCallsChannelId,
+          'Incoming audio calls',
+          channelDescription: 'Full-screen alerts for incoming PageClock audio calls.',
+          importance: Importance.max,
+          priority: Priority.max,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('calm'),
+          category: AndroidNotificationCategory.call,
+          visibility: NotificationVisibility.private,
+          fullScreenIntent: true,
+          ongoing: true,
+          autoCancel: true,
+        ),
+      ),
+    );
+  }
+
+  static Future<void> cancelIncomingCallAlert() async {
+    if (!_android || !_initialized) return;
+    await _plugin.cancel(_incomingCallId);
   }
 
   static Future<bool> areNotificationsEnabled() async {
