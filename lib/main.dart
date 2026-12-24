@@ -26,6 +26,7 @@ import 'features/auth/application/auth_controller.dart';
 import 'features/auth/presentation/auth_dialogs.dart';
 import 'features/app_update/update_dialog.dart';
 import 'features/calendar/calendar_screen.dart';
+import 'features/calls/incoming_call_listener.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/friends/friend_message_notifier.dart';
 import 'features/friends/friends_screen.dart';
@@ -464,7 +465,9 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     ];
     final selectedIndex = currentIndex.clamp(0, screens.length - 1).toInt();
     final pageStack = FriendMessageNotifier(
-      child: IndexedStack(index: selectedIndex, children: screens),
+      child: IncomingCallListener(
+        child: IndexedStack(index: selectedIndex, children: screens),
+      ),
     );
 
     if (isDesktop) {

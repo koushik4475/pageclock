@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../calls/audio_call_screen.dart';
 import 'friends_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -2250,6 +2251,16 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Audio call',
+            onPressed: () => openAudioCallScreen(
+              context,
+              peerId: widget.friendId,
+              peerName: widget.name,
+              peerAvatarUrl: widget.avatarUrl,
+            ),
+            icon: const Icon(Icons.call_rounded),
+          ),
           IconButton(
             tooltip: 'Refresh messages',
             onPressed: () {
