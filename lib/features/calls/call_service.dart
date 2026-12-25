@@ -11,6 +11,17 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 final GlobalKey<NavigatorState> pageClockNavigatorKey =
     GlobalKey<NavigatorState>();
 
+/// Emoji-safe initials extractor (never splits UTF-16 surrogate pairs).
+String callInitialsOf(String name) {
+  final parts =
+      name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+  if (parts.isEmpty) return '?';
+  final first = String.fromCharCode(parts.first.runes.first).toUpperCase();
+  if (parts.length == 1) return first;
+  final last = String.fromCharCode(parts.last.runes.first).toUpperCase();
+  return '$first$last';
+}
+
 /// Ephemeral LiveKit join credentials — calls are NEVER stored in the database.
 class CallJoinPayload {
   const CallJoinPayload({
@@ -36,29 +47,8 @@ class CallServiceException implements Exception {
   String toString() => message;
 }
 
-/// Ephemeral in-memory active call snapshot for busy/glare guards and the
-/// minimized floating call bar.
-class ActiveCallSnapshot {
-  const ActiveCallSnapshot({
-    required this.callId,
-    required this.roomName,
-    required this.peerId,
-    required this.peerName,
-    this.peerAvatarUrl,
-    this.isIncoming = false,
-  });
-
-  final String callId;
-  final String roomName;
-  final String peerId;
-  final String peerName;
-  final String? peerAvatarUrl;
-  final bool isIncoming;
-}
-
-/// Coordinates ephemeral LiveKit calls via the hardened `call-token` Edge
-/// Function (server-side HMAC room signing + private Broadcast relay +
-/// data-only FCM wake-up) and native Android `flutter_callkit_incoming`.
+/// Stateless RPC & CallKit helper for ephemeral LiveKit calls.
+/// All runtime call state lives inside `CallController.instance`.
 ///
 /// ZERO call records are stored in Postgres.
 class CallService {
@@ -70,26 +60,6 @@ class CallService {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   static String signalChannelName(String userId) => 'call-signal-$userId';
-
-  static final ValueNotifier<ActiveCallSnapshot?> activeCall =
-      ValueNotifier<ActiveCallSnapshot?>(null);
-  static final ValueNotifier<bool> isCallMinimized = ValueNotifier<bool>(false);
-  static final ValueNotifier<bool> isCallScreenVisible =
-      ValueNotifier<bool>(false);
-
-  static VoidCallback? _restoreCallback;
-  static VoidCallback? _hangUpFromMiniBarCallback;
-
-  static void registerActiveCallCallbacks({
-    VoidCallback? onRestore,
-    VoidCallback? onHangUp,
-  }) {
-    _restoreCallback = onRestore;
-    _hangUpFromMiniBarCallback = onHangUp;
-  }
-
-  static void restoreMinimizedCall() => _restoreCallback?.call();
-  static void hangUpMinimizedCall() => _hangUpFromMiniBarCallback?.call();
 
   /// Safely unwraps Supabase Realtime Broadcast payloads whether delivered flat
   /// or nested inside an outer `{ payload: { ... } }` envelope.
@@ -165,15 +135,17 @@ class CallService {
     String reason = 'ended',
   }) async {
     try {
-      await _client.functions.invoke(
-        'call-token',
-        body: {
-          'action': 'end',
-          'peerId': peerId,
-          'roomName': roomName,
-          'reason': reason,
-        },
-      );
+      await _client.functions
+          .invoke(
+            'call-token',
+            body: {
+              'action': 'end',
+              'peerId': peerId,
+              'roomName': roomName,
+              'reason': reason,
+            },
+          )
+          .timeout(const Duration(seconds: 6));
     } catch (_) {
       // Best-effort server relay + push dismissal; never crash on hangup.
     }
@@ -192,9 +164,10 @@ class CallService {
     if (remainingMs <= 1500) return;
 
     final safeName = callerName.trim().isEmpty ? 'Friend' : callerName.trim();
+    final trimmedAvatar = callerAvatar?.trim();
     final safeAvatar =
-        (callerAvatar != null && callerAvatar.startsWith('https://'))
-            ? callerAvatar
+        (trimmedAvatar != null && trimmedAvatar.startsWith('https://'))
+            ? trimmedAvatar
             : null;
 
     await FlutterCallkitIncoming.showCallkitIncoming(
@@ -222,12 +195,12 @@ class CallService {
         android: const AndroidParams(
           isCustomNotification: false,
           isShowLogo: false,
-          isShowCallID: false,
+          isShowCallID: true, // Displays "PageClock Audio" on lock screen.
           isShowFullLockedScreen: true,
           isFullScreen: true,
           isImportant: true,
           ringtonePath: 'calm',
-          backgroundColor: '#11161F',
+          backgroundColor: '#0C1017',
           actionColor: '#22C55E',
           textColor: '#FFFFFF',
           textAccept: 'Accept',
@@ -270,7 +243,9 @@ class CallService {
     required Map<String, dynamic> body,
   }) async {
     try {
-      final res = await _client.functions.invoke('call-token', body: body);
+      final res = await _client.functions
+          .invoke('call-token', body: body)
+          .timeout(const Duration(seconds: 15));
       final data = res.data;
       if (data is Map) {
         final map = Map<String, dynamic>.from(data);

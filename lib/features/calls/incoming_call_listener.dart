@@ -1,22 +1,26 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_callkit_incoming/entities/call_event.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/completion_sound_service.dart';
 import '../../core/services/push_token_service.dart';
-import 'audio_call_screen.dart';
+import 'call_controller.dart';
 import 'call_service.dart';
+import 'call_visuals.dart';
 
 /// Root-level incoming call coordinator mounted inside `MaterialApp.builder`.
 ///
-/// Sits ABOVE all pushed routes (`FriendsScreen`, `FriendChatScreen`, Profile,
-/// Inbox, sidebars & nav bars) so incoming calls are ALWAYS visible regardless
-/// of where the user is in the app. Also bridges native Android CallKit events
-/// (including cold-start Accept from a killed app) and renders the minimized
-/// floating active-call bar when the user minimizes `AudioCallScreen`.
+/// Owns the SINGLE private `call-signal-<uid>` Realtime Broadcast channel
+/// (forwarding `ringing` / `accept` / `busy` / `end` directly into
+/// [CallController.instance]), bridges Android CallKit events (including
+/// cold-start Accept), renders the alive full-screen incoming call screen, and
+/// displays the modern dark-glass minimized floating call bar safely away from
+/// the `AppBar` / Back button.
 class IncomingCallListener extends StatefulWidget {
   const IncomingCallListener({super.key, required this.child});
   final Widget child;
@@ -26,12 +30,13 @@ class IncomingCallListener extends StatefulWidget {
 }
 
 class _IncomingCallListenerState extends State<IncomingCallListener>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   RealtimeChannel? _channel;
   StreamSubscription<AuthState>? _authSub;
   StreamSubscription<CallEvent?>? _callkitSub;
   Timer? _ringTimer;
   Timer? _autoTimeoutTimer;
+  late final AnimationController _acceptPulse;
 
   String? _userId;
   String? _incomingCallId;
@@ -47,6 +52,13 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _acceptPulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+      lowerBound: 0.96,
+      upperBound: 1.06,
+    )..repeat(reverse: true);
+
     _appResumed =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed ||
             WidgetsBinding.instance.lifecycleState == null;
@@ -118,7 +130,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
 
   Future<void> _checkColdStartAcceptedCall() async {
     if (!CallService.isAndroid || _handlingAccept) return;
-    if (CallService.activeCall.value != null) return;
+    if (CallController.instance.hasActiveCall) return;
     try {
       final calls = await FlutterCallkitIncoming.activeCalls();
       for (final call in calls) {
@@ -150,23 +162,34 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     final callerAvatar = (extra['callerAvatar'] as String?)?.trim();
     if (roomName.isEmpty || callerId.isEmpty) return;
 
+    // Wait until Navigator is mounted before dismissing CallKit (cold-start fix).
+    final navCtx = pageClockNavigatorKey.currentContext;
+    if (navCtx == null || !navCtx.mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _acceptFromCallKit(extra, callId);
+      });
+      return;
+    }
+
+    if (CallController.instance.hasActiveCall) {
+      await CallService.sendBusy(peerId: callerId, roomName: roomName);
+      await CallService.dismissCallKit(callId);
+      return;
+    }
+
     _handlingAccept = true;
     _stopRingingUi();
     await CallService.dismissCallKit(callId);
 
-    final navCtx = pageClockNavigatorKey.currentContext;
-    if (navCtx == null || !navCtx.mounted) {
-      _handlingAccept = false;
-      return;
-    }
-
     try {
-      await openAudioCallScreen(
-        navCtx,
+      await CallController.instance.startOrJoinCall(
+        context: navCtx,
         peerId: callerId,
         peerName: callerName,
         peerAvatarUrl:
-            (callerAvatar != null && callerAvatar.isNotEmpty) ? callerAvatar : null,
+            (callerAvatar != null && callerAvatar.isNotEmpty)
+                ? callerAvatar
+                : null,
         incomingRoomName: roomName,
         incomingCallId: callId,
       );
@@ -217,6 +240,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       return;
     }
 
+    final ctrl = CallController.instance;
     _channel = client
         .channel(
           CallService.signalChannelName(uid),
@@ -228,9 +252,36 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
               _handleIncomingRing(CallService.unwrapBroadcastPayload(raw)),
         )
         .onBroadcast(
+          event: 'ringing',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            ctrl.onRingingAck(p['roomName'] as String?);
+          },
+        )
+        .onBroadcast(
+          event: 'accept',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            ctrl.onPeerAccepted(p['roomName'] as String?);
+          },
+        )
+        .onBroadcast(
+          event: 'busy',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            ctrl.onPeerBusy(p['roomName'] as String?);
+          },
+        )
+        .onBroadcast(
           event: 'end',
-          callback: (raw) =>
-              _handleEndSignal(CallService.unwrapBroadcastPayload(raw)),
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            _handleEndSignal(p);
+            ctrl.onPeerEnded(
+              p['roomName'] as String?,
+              p['reason'] as String?,
+            );
+          },
         )
         .onBroadcast(
           event: 'answered_elsewhere',
@@ -256,21 +307,24 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       _handledCallIds.remove(_handledCallIds.first);
     }
 
-    // Glare check: if we are simultaneously calling this exact friend, lower
-    // userId wins cleanly so we don't get two stuck ringing screens.
-    final active = CallService.activeCall.value;
-    if (active != null) {
-      if (active.peerId == callerId &&
+    final ctrl = CallController.instance;
+    if (ctrl.hasActiveCall) {
+      // Real glare handling: if calling this same friend simultaneously, lower
+      // userId wins cleanly and we switch into their room.
+      if (ctrl.peerId == callerId &&
+          !ctrl.isIncoming &&
           _userId != null &&
-          callerId.compareTo(_userId!) < 0 &&
-          !active.isIncoming) {
-        // Let caller's invite win; our AudioCallScreen handles switching smoothly.
+          callerId.compareTo(_userId!) < 0) {
+        await ctrl.switchForGlare(
+          winningRoomName: roomName,
+          winningCallId: dedupeKey,
+        );
         return;
       }
-      // Otherwise we are busy on another call — tell caller immediately.
       await CallService.sendBusy(peerId: callerId, roomName: roomName);
       return;
     }
+
     if (_incomingRoomName != null) {
       await CallService.sendBusy(peerId: callerId, roomName: roomName);
       return;
@@ -281,13 +335,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (name.isEmpty) name = 'Friend';
     if (avatar != null && avatar.isEmpty) avatar = null;
 
-    // Acknowledge ringing so caller knows our phone actually received the invite.
-    CallService.sendRingingAck(peerId: callerId, roomName: roomName);
+    unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
 
-    // Background / locked Android: let CallKit show full-screen native CallStyle UI.
     if (CallService.isAndroid && !_appResumed) {
       await CallService.showCallKitIncoming(
-        callId: callId.isNotEmpty ? callId : roomName,
+        callId: dedupeKey,
         roomName: roomName,
         callerId: callerId,
         callerName: name,
@@ -299,14 +351,13 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
 
     if (!mounted) return;
     setState(() {
-      _incomingCallId = callId.isNotEmpty ? callId : roomName;
+      _incomingCallId = dedupeKey;
       _incomingRoomName = roomName;
       _callerId = callerId;
       _callerName = name;
       _callerAvatar = avatar;
     });
 
-    // Repeat calm ring chime every 3.5s until answered, declined, or timed out.
     CompletionSoundService.playCalmChime();
     _ringTimer?.cancel();
     _ringTimer = Timer.periodic(const Duration(milliseconds: 3500), (_) {
@@ -360,6 +411,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
 
   Future<void> _accept() async {
     if (_handlingAccept) return;
+    HapticFeedback.mediumImpact();
     final roomName = _incomingRoomName;
     final callId = _incomingCallId;
     final callerId = _callerId;
@@ -367,18 +419,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     final callerAvatar = _callerAvatar;
     if (roomName == null || callerId.isEmpty) return;
 
+    final navCtx = pageClockNavigatorKey.currentContext;
+    if (navCtx == null || !navCtx.mounted) return;
+
     _handlingAccept = true;
     _stopRingingUi();
 
-    final navCtx = pageClockNavigatorKey.currentContext;
-    if (navCtx == null || !navCtx.mounted) {
-      _handlingAccept = false;
-      return;
-    }
-
     try {
-      await openAudioCallScreen(
-        navCtx,
+      await CallController.instance.startOrJoinCall(
+        context: navCtx,
         peerId: callerId,
         peerName: callerName,
         peerAvatarUrl: callerAvatar,
@@ -391,6 +440,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   }
 
   Future<void> _decline() async {
+    HapticFeedback.lightImpact();
     final roomName = _incomingRoomName;
     final callerId = _callerId;
     if (roomName == null) return;
@@ -402,17 +452,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     );
   }
 
-  String _initials(String name) {
-    final parts =
-        name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _acceptPulse.dispose();
     _authSub?.cancel();
     _callkitSub?.cancel();
     _ringTimer?.cancel();
@@ -431,71 +474,194 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   @override
   Widget build(BuildContext context) {
     final activeRing = _incomingRoomName != null;
-    final hasAvatar =
-        _callerAvatar != null && _callerAvatar!.startsWith('https://');
+    final ctrl = CallController.instance;
+    final width = MediaQuery.sizeOf(context).width;
+    final isWide = width >= 720;
 
     return Stack(
       children: [
         widget.child,
-        // Floating active-call mini-bar when user minimizes AudioCallScreen.
-        ValueListenableBuilder<ActiveCallSnapshot?>(
-          valueListenable: CallService.activeCall,
-          builder: (context, call, _) {
-            return ValueListenableBuilder<bool>(
-              valueListenable: CallService.isCallMinimized,
-              builder: (context, minimized, _) {
-                if (call == null || !minimized || activeRing) {
-                  return const SizedBox.shrink();
-                }
-                return Positioned(
-                  top: 8,
-                  left: 12,
-                  right: 12,
-                  child: SafeArea(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 420),
+        // Modern dark-glass minimized floating call bar (bottom — NEVER covers AppBar!).
+        AnimatedBuilder(
+          animation: ctrl,
+          builder: (context, _) {
+            if (!ctrl.hasActiveCall || !ctrl.isMinimized || activeRing) {
+              return const SizedBox.shrink();
+            }
+            return Positioned(
+              bottom: isWide ? 24 : 84,
+              right: isWide ? 24 : 14,
+              left: isWide ? null : 14,
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isWide ? 360 : 420,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(28),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
                         child: Material(
-                          color: const Color(0xFF15803D),
-                          elevation: 8,
+                          color: CallTheme.dock.withValues(alpha: 0.9),
                           borderRadius: BorderRadius.circular(28),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(28),
-                            onTap: CallService.restoreMinimizedCall,
-                            child: Padding(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ctrl.restoreCallScreen();
+                            },
+                            child: Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 9,
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(28),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.4),
+                                    blurRadius: 20,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
                               ),
                               child: Row(
                                 children: [
-                                  const Icon(
-                                    Icons.graphic_eq_rounded,
-                                    color: Colors.white,
-                                    size: 18,
+                                  Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      CallAvatarCircle(
+                                        name: ctrl.peerName,
+                                        avatarUrl: ctrl.peerAvatarUrl,
+                                        size: 36,
+                                      ),
+                                      Positioned(
+                                        right: -1,
+                                        bottom: -1,
+                                        child: Container(
+                                          width: 11,
+                                          height: 11,
+                                          decoration: BoxDecoration(
+                                            color: ctrl.isConnected
+                                                ? CallTheme.emerald
+                                                : CallTheme.accent,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: CallTheme.dock,
+                                              width: 2,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
-                                    child: Text(
-                                      'On call with ${call.peerName} • Tap to return',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          ctrl.peerName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 1),
+                                        Row(
+                                          children: [
+                                            if (ctrl.isConnected &&
+                                                ctrl.peerSpeaking) ...[
+                                              const VoiceWaveform(
+                                                active: true,
+                                                height: 10,
+                                              ),
+                                              const SizedBox(width: 5),
+                                            ],
+                                            Text(
+                                              ctrl.statusLabel,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: ctrl.isConnected
+                                                    ? CallTheme.emerald
+                                                    : CallTheme.accent,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  // NO Tooltip widget here — IncomingCallListener
+                                  // sits above Navigator's Overlay!
+                                  Semantics(
+                                    button: true,
+                                    label: ctrl.muted ? 'Unmute' : 'Mute',
+                                    child: Material(
+                                      color: ctrl.muted
+                                          ? Colors.white
+                                          : Colors.white.withValues(alpha: 0.12),
+                                      shape: const CircleBorder(),
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: () {
+                                          HapticFeedback.lightImpact();
+                                          ctrl.toggleMute();
+                                        },
+                                        child: SizedBox(
+                                          width: 34,
+                                          height: 34,
+                                          child: Icon(
+                                            ctrl.muted
+                                                ? Icons.mic_off_rounded
+                                                : Icons.mic_rounded,
+                                            size: 17,
+                                            color: ctrl.muted
+                                                ? CallTheme.bg
+                                                : Colors.white,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                  IconButton(
-                                    tooltip: 'End call',
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(
-                                      Icons.call_end_rounded,
-                                      color: Colors.white,
-                                      size: 20,
+                                  const SizedBox(width: 8),
+                                  Semantics(
+                                    button: true,
+                                    label: 'End call',
+                                    child: Material(
+                                      color: CallTheme.danger,
+                                      shape: const CircleBorder(),
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: () {
+                                          HapticFeedback.mediumImpact();
+                                          ctrl.hangUp();
+                                        },
+                                        child: const SizedBox(
+                                          width: 34,
+                                          height: 34,
+                                          child: Icon(
+                                            Icons.call_end_rounded,
+                                            size: 17,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    onPressed: CallService.hangUpMinimizedCall,
                                   ),
                                 ],
                               ),
@@ -505,197 +671,230 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                       ),
                     ),
                   ),
-                );
-              },
+                ),
+              ),
             );
           },
         ),
-        // Full-screen foreground incoming call screen (ABOVE all routes!).
+        // Alive full-screen incoming call screen (ABOVE all routes!).
         if (activeRing)
           Positioned.fill(
             child: Material(
-              color: const Color(0xFF0D121A),
-              child: SafeArea(
-                child: Column(
-                  children: [
-                    const SizedBox(height: 28),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFF7A18).withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: const Color(0xFFFF7A18).withValues(alpha: 0.4),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.graphic_eq_rounded,
-                            size: 16,
-                            color: Color(0xFFFF7A18),
+              color: CallTheme.bg,
+              child: CallAmbientBackdrop(
+                avatarUrl: _callerAvatar,
+                tint: CallTheme.accent,
+                child: SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isCompact = constraints.maxHeight < 520;
+                      return SingleChildScrollView(
+                        physics: const ClampingScrollPhysics(),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight,
                           ),
-                          SizedBox(width: 6),
-                          Text(
-                            'Incoming audio call',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFFF7A18),
+                          child: IntrinsicHeight(
+                            child: Column(
+                              children: [
+                                SizedBox(height: isCompact ? 16 : 32),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: CallTheme.accent
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: CallTheme.accent
+                                          .withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      VoiceWaveform(
+                                        active: true,
+                                        color: CallTheme.accent,
+                                        height: 12,
+                                      ),
+                                      SizedBox(width: 7),
+                                      Text(
+                                        'Incoming audio call',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: CallTheme.accent,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Spacer(),
+                                CallAvatarStage(
+                                  name: _callerName,
+                                  avatarUrl: _callerAvatar,
+                                  accentColor: CallTheme.accent,
+                                  isRinging: true,
+                                  isSpeaking: false,
+                                  avatarSize: isCompact ? 92 : 132,
+                                ),
+                                SizedBox(height: isCompact ? 12 : 20),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 24,
+                                  ),
+                                  child: Text(
+                                    _callerName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: isCompact ? 22 : 29,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.6,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 24),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.lock_outline_rounded,
+                                        size: 13,
+                                        color: CallTheme.mutedText,
+                                      ),
+                                      SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          'Audio call • Ringing…',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: CallTheme.mutedText,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Spacer(flex: 2),
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    bottom: isCompact ? 22 : 48,
+                                    left: 36,
+                                    right: 36,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceEvenly,
+                                    children: [
+                                      Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Semantics(
+                                            button: true,
+                                            label: 'Decline call',
+                                            child: Material(
+                                              color: CallTheme.danger,
+                                              shape: const CircleBorder(),
+                                              child: InkWell(
+                                                customBorder:
+                                                    const CircleBorder(),
+                                                onTap: _decline,
+                                                child: const SizedBox(
+                                                  width: 72,
+                                                  height: 72,
+                                                  child: Icon(
+                                                    Icons.call_end_rounded,
+                                                    color: Colors.white,
+                                                    size: 32,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          const Text(
+                                            'Decline',
+                                            style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ScaleTransition(
+                                            scale: _acceptPulse,
+                                            child: Semantics(
+                                              button: true,
+                                              label: 'Accept call',
+                                              child: Container(
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: CallTheme.emerald
+                                                          .withValues(alpha: 0.4),
+                                                      blurRadius: 24,
+                                                      spreadRadius: 2,
+                                                    ),
+                                                  ],
+                                                ),
+                                                child: Material(
+                                                  color: CallTheme.emerald,
+                                                  shape: const CircleBorder(),
+                                                  child: InkWell(
+                                                    customBorder:
+                                                        const CircleBorder(),
+                                                    onTap: _accept,
+                                                    child: const SizedBox(
+                                                      width: 72,
+                                                      height: 72,
+                                                      child: Icon(
+                                                        Icons.call_rounded,
+                                                        color: Colors.white,
+                                                        size: 32,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          const Text(
+                                            'Accept',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: const Color(0xFF22C55E).withValues(alpha: 0.5),
-                          width: 3,
                         ),
-                      ),
-                      child: ClipOval(
-                        child: Container(
-                          width: 132,
-                          height: 132,
-                          color: const Color(0xFF253042),
-                          alignment: Alignment.center,
-                          child: hasAvatar
-                              ? Image.network(
-                                  _callerAvatar!,
-                                  width: 132,
-                                  height: 132,
-                                  fit: BoxFit.cover,
-                                  webHtmlElementStrategy:
-                                      WebHtmlElementStrategy.prefer,
-                                  errorBuilder: (_, __, ___) => Text(
-                                    _initials(_callerName),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 42,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                )
-                              : Text(
-                                  _initials(_callerName),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 42,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Text(
-                        _callerName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'PageClock Audio • Private & ephemeral',
-                      style: TextStyle(
-                        color: Color(0xFF8B98AC),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const Spacer(flex: 2),
-                    Padding(
-                      padding: const EdgeInsets.only(
-                        bottom: 48,
-                        left: 40,
-                        right: 40,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Material(
-                                color: const Color(0xFFEF4444),
-                                shape: const CircleBorder(),
-                                child: InkWell(
-                                  customBorder: const CircleBorder(),
-                                  onTap: _decline,
-                                  child: const SizedBox(
-                                    width: 72,
-                                    height: 72,
-                                    child: Icon(
-                                      Icons.call_end_rounded,
-                                      color: Colors.white,
-                                      size: 32,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              const Text(
-                                'Decline',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Material(
-                                color: const Color(0xFF22C55E),
-                                shape: const CircleBorder(),
-                                child: InkWell(
-                                  customBorder: const CircleBorder(),
-                                  onTap: _accept,
-                                  child: const SizedBox(
-                                    width: 72,
-                                    height: 72,
-                                    child: Icon(
-                                      Icons.call_rounded,
-                                      color: Colors.white,
-                                      size: 32,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              const Text(
-                                'Accept',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

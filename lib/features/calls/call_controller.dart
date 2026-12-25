@@ -1,0 +1,742 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:livekit_client/livekit_client.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../../core/services/completion_sound_service.dart';
+import 'audio_call_screen.dart';
+import 'call_service.dart';
+
+const _noiseCancellationPrefKey = 'call_noise_suppression_enabled';
+const _fsiPromptedPrefKey = 'call_fsi_prompted_once';
+
+enum CallPhase {
+  idle,
+  starting,
+  calling,
+  ringing,
+  connecting,
+  connected,
+  reconnecting,
+  ending,
+}
+
+/// Singleton owner of the active ephemeral LiveKit audio call.
+///
+/// Fixing the root cause of Minimize → Restore double-joins, zombie mini-bars,
+/// signal channel collisions, and glare races: `AudioCallScreen` and the
+/// floating mini-bar are pure reactive views over this single controller.
+class CallController extends ChangeNotifier {
+  CallController._();
+
+  static final CallController instance = CallController._();
+
+  Room? _room;
+  EventsListener<RoomEvent>? _roomListener;
+  Timer? _durationTimer;
+  Timer? _ringTimeout;
+  Timer? _ringbackTimer;
+
+  bool _openingGuard = false;
+  bool _togglingMute = false;
+  bool _togglingSpeaker = false;
+  bool _togglingNoise = false;
+  bool _promptingFsi = false;
+  bool _disposing = false;
+
+  CallPhase phase = CallPhase.idle;
+  String? callId;
+  String? roomName;
+  String? peerId;
+  String peerName = '';
+  String? peerAvatarUrl;
+  bool isIncoming = false;
+
+  bool isMinimized = false;
+  bool isScreenVisible = false;
+  bool muted = false;
+  bool peerMuted = false;
+  bool speakerOn = false; // Default earpiece on phones.
+  bool noiseCancellation = true;
+  bool peerSpeaking = false;
+  bool localSpeaking = false;
+  bool needsAudioUnlock = false;
+  bool showFsiTip = false;
+  int elapsedSeconds = 0;
+
+  ConnectionQuality localQuality = ConnectionQuality.unknown;
+  ConnectionQuality peerQuality = ConnectionQuality.unknown;
+
+  bool get hasActiveCall =>
+      phase != CallPhase.idle && phase != CallPhase.ending;
+  bool get isConnected =>
+      phase == CallPhase.connected || phase == CallPhase.reconnecting;
+  bool get isRingingOrCalling =>
+      phase == CallPhase.starting ||
+      phase == CallPhase.calling ||
+      phase == CallPhase.ringing ||
+      phase == CallPhase.connecting;
+
+  String get formattedDuration {
+    final m = (elapsedSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (elapsedSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  String get statusLabel {
+    return switch (phase) {
+      CallPhase.idle => '',
+      CallPhase.starting => isIncoming ? 'Joining…' : 'Calling…',
+      CallPhase.calling => 'Calling…',
+      CallPhase.ringing => 'Ringing…',
+      CallPhase.connecting => 'Connecting…',
+      CallPhase.connected => formattedDuration,
+      CallPhase.reconnecting => 'Reconnecting…',
+      CallPhase.ending => 'Call ended',
+    };
+  }
+
+  ConnectionQuality get worstQuality {
+    int rank(ConnectionQuality q) => switch (q) {
+          ConnectionQuality.excellent => 4,
+          ConnectionQuality.good => 3,
+          ConnectionQuality.poor => 2,
+          ConnectionQuality.lost => 1,
+          ConnectionQuality.unknown => 0,
+        };
+    final lr = rank(localQuality);
+    final pr = rank(peerQuality);
+    if (lr == 0 && pr == 0) return ConnectionQuality.unknown;
+    if (lr == 0) return peerQuality;
+    if (pr == 0) return localQuality;
+    return lr <= pr ? localQuality : peerQuality;
+  }
+
+  AudioCaptureOptions _captureOptions(bool noiseCancel) {
+    return AudioCaptureOptions(
+      echoCancellation: true,
+      noiseSuppression: noiseCancel,
+      // When Noise Cancellation is OFF, disable aggressive gating/AGC/HPF/typing
+      // filters so quiet words are never clipped.
+      autoGainControl: noiseCancel,
+      highPassFilter: noiseCancel,
+      typingNoiseDetection: noiseCancel,
+      // Keep mic warm during mute/unmute so first syllables are never lost.
+      stopAudioCaptureOnMute: false,
+    );
+  }
+
+  Future<void> startOrJoinCall({
+    required BuildContext context,
+    required String peerId,
+    required String peerName,
+    String? peerAvatarUrl,
+    String? incomingRoomName,
+    String? incomingCallId,
+  }) async {
+    // Synchronous guard prevents rapid double-taps from creating 2 rooms.
+    if (_openingGuard) return;
+    if (hasActiveCall) {
+      if (isMinimized) {
+        restoreCallScreen();
+      }
+      return;
+    }
+
+    _openingGuard = true;
+    this.peerId = peerId;
+    this.peerName = peerName.trim().isEmpty ? 'Friend' : peerName.trim();
+    final trimmedAvatar = peerAvatarUrl?.trim();
+    this.peerAvatarUrl =
+        (trimmedAvatar != null && trimmedAvatar.isNotEmpty)
+            ? trimmedAvatar
+            : null;
+    isIncoming = incomingRoomName != null;
+    callId = incomingCallId;
+    roomName = incomingRoomName;
+    phase = CallPhase.starting;
+    isMinimized = false;
+    isScreenVisible = true;
+    muted = false;
+    peerMuted = false;
+    speakerOn = false;
+    peerSpeaking = false;
+    localSpeaking = false;
+    needsAudioUnlock = false;
+    showFsiTip = false;
+    elapsedSeconds = 0;
+    localQuality = ConnectionQuality.unknown;
+    peerQuality = ConnectionQuality.unknown;
+    _disposing = false;
+    notifyListeners();
+
+    final nav = pageClockNavigatorKey.currentState ??
+        Navigator.of(context, rootNavigator: true);
+
+    // Push the lightweight view immediately for snappy feedback.
+    nav.push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => const AudioCallScreen(),
+      ),
+    );
+
+    _connectInBackground(incomingRoomName: incomingRoomName);
+  }
+
+  Future<void> _connectInBackground({String? incomingRoomName}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedNoise = prefs.getBool(_noiseCancellationPrefKey);
+      if (savedNoise != null) {
+        noiseCancellation = savedNoise;
+      }
+      if (CallService.isAndroid &&
+          !(prefs.getBool(_fsiPromptedPrefKey) ?? false)) {
+        final canFsi = await CallService.canUseFullScreenIntent();
+        if (!canFsi) {
+          showFsiTip = true;
+        }
+      }
+      notifyListeners();
+
+      final hasMic = await _ensurePermissions();
+      if (_disposing) return;
+      if (!hasMic) {
+        _terminate(
+          message: 'Microphone permission is required for audio calls.',
+          notifyPeer: incomingRoomName != null,
+          reason: 'declined',
+        );
+        return;
+      }
+
+      if (!kIsWeb) {
+        try {
+          await WakelockPlus.enable();
+        } catch (_) {}
+      }
+
+      final targetPeerId = peerId!;
+      final payload = incomingRoomName != null
+          ? await CallService.joinCall(
+              roomName: incomingRoomName,
+              peerId: targetPeerId,
+            )
+          : await CallService.startAudioCall(calleeId: targetPeerId);
+
+      if (_disposing) {
+        unawaited(
+          CallService.endCall(peerId: targetPeerId, roomName: payload.roomName),
+        );
+        return;
+      }
+
+      roomName = payload.roomName;
+      callId = payload.callId.isNotEmpty
+          ? payload.callId
+          : (callId ?? payload.roomName);
+
+      if (!isIncoming) {
+        phase = CallPhase.calling;
+        _startRingback();
+        _ringTimeout?.cancel();
+        _ringTimeout = Timer(const Duration(seconds: 35), () {
+          if (!isConnected && !_disposing) {
+            _terminate(
+              message: 'No answer',
+              notifyPeer: true,
+              reason: 'missed',
+            );
+          }
+        });
+      } else {
+        phase = CallPhase.connecting;
+        _ringTimeout?.cancel();
+        _ringTimeout = Timer(const Duration(seconds: 25), () {
+          if (!isConnected && !_disposing) {
+            _terminate(
+              message: 'Call ended',
+              notifyPeer: true,
+              reason: 'ended',
+            );
+          }
+        });
+      }
+      notifyListeners();
+
+      final room = Room(
+        roomOptions: RoomOptions(
+          defaultAudioCaptureOptions: _captureOptions(noiseCancellation),
+          // Continuous clear speech: dtx=false prevents clipping soft words;
+          // red=true recovers packet loss on weak mobile links.
+          defaultAudioPublishOptions: const AudioPublishOptions(
+            dtx: false,
+            red: true,
+            encoding: AudioEncoding(maxBitrate: 32000),
+          ),
+        ),
+      );
+
+      final listener = room.createListener();
+      listener
+        ..on<ParticipantConnectedEvent>((_) => _handlePeerJoined())
+        ..on<ParticipantDisconnectedEvent>((_) {
+          if (!_disposing) {
+            _terminate(message: 'Call ended', notifyPeer: true, reason: 'ended');
+          }
+        })
+        ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
+          if (_disposing) return;
+          if (e.participant is LocalParticipant) {
+            localQuality = e.connectionQuality;
+          } else {
+            peerQuality = e.connectionQuality;
+          }
+          notifyListeners();
+        })
+        ..on<ActiveSpeakersChangedEvent>((e) {
+          if (_disposing) return;
+          final local = e.speakers.any((p) => p is LocalParticipant);
+          final remote = e.speakers.any((p) => p is RemoteParticipant);
+          if (local != localSpeaking || remote != peerSpeaking) {
+            localSpeaking = local;
+            peerSpeaking = remote;
+            notifyListeners();
+          }
+        })
+        ..on<TrackMutedEvent>((e) {
+          if (e.participant is RemoteParticipant &&
+              e.publication.kind == TrackType.AUDIO) {
+            peerMuted = true;
+            notifyListeners();
+          }
+        })
+        ..on<TrackUnmutedEvent>((e) {
+          if (e.participant is RemoteParticipant &&
+              e.publication.kind == TrackType.AUDIO) {
+            peerMuted = false;
+            notifyListeners();
+          }
+        })
+        ..on<AudioPlaybackStatusChanged>((e) {
+          if (kIsWeb) {
+            needsAudioUnlock = !e.isPlaying;
+            notifyListeners();
+          }
+        })
+        ..on<RoomReconnectingEvent>((_) {
+          if (!_disposing && isConnected) {
+            phase = CallPhase.reconnecting;
+            localQuality = ConnectionQuality.lost;
+            notifyListeners();
+          }
+        })
+        ..on<RoomReconnectedEvent>((_) {
+          if (!_disposing) {
+            localQuality = ConnectionQuality.unknown;
+            phase = elapsedSeconds > 0 || _room!.remoteParticipants.isNotEmpty
+                ? CallPhase.connected
+                : CallPhase.ringing;
+            notifyListeners();
+          }
+        })
+        ..on<RoomDisconnectedEvent>((_) {
+          if (!_disposing) {
+            _terminate(message: null, notifyPeer: false);
+          }
+        });
+
+      await room
+          .connect(payload.url, payload.token)
+          .timeout(const Duration(seconds: 15));
+
+      if (_disposing) {
+        await listener.dispose();
+        await room.disconnect();
+        await room.dispose();
+        return;
+      }
+
+      _room = room;
+      _roomListener = listener;
+
+      try {
+        await room.localParticipant?.setMicrophoneEnabled(
+          true,
+          audioCaptureOptions: _captureOptions(noiseCancellation),
+        );
+      } catch (e) {
+        if (kIsWeb) {
+          final msg = e.toString().toLowerCase();
+          if (msg.contains('notallowed') || msg.contains('permission')) {
+            _terminate(
+              message:
+                  'Microphone access denied in browser. Allow mic permission and retry.',
+              notifyPeer: true,
+              reason: 'declined',
+            );
+            return;
+          }
+          if (msg.contains('notfound') || msg.contains('device')) {
+            _terminate(
+              message: 'No microphone found on this device.',
+              notifyPeer: true,
+              reason: 'declined',
+            );
+            return;
+          }
+        }
+        rethrow;
+      }
+
+      if (kIsWeb && !room.canPlaybackAudio) {
+        needsAudioUnlock = true;
+        notifyListeners();
+      }
+
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)) {
+        try {
+          await AudioManager.instance.setSpeakerOutputPreferred(
+            speakerOn,
+            force: true,
+          );
+        } catch (_) {}
+      }
+
+      if (room.remoteParticipants.isNotEmpty) {
+        _handlePeerJoined();
+      }
+    } on CallServiceException catch (e) {
+      _terminate(message: e.message, notifyPeer: false);
+    } on TimeoutException {
+      _terminate(
+        message: 'Connection timed out. Check your internet and retry.',
+        notifyPeer: true,
+        reason: 'ended',
+      );
+    } catch (_) {
+      _terminate(
+        message: 'Audio call could not connect.',
+        notifyPeer: true,
+        reason: 'ended',
+      );
+    } finally {
+      _openingGuard = false;
+    }
+  }
+
+  // Forwarded from the single `call-signal-<uid>` channel in IncomingCallListener.
+  void onRingingAck(String? incomingRoom) {
+    if (_disposing || isConnected) return;
+    if (incomingRoom != null && incomingRoom != roomName) return;
+    if (phase == CallPhase.calling || phase == CallPhase.starting) {
+      phase = CallPhase.ringing;
+      notifyListeners();
+    }
+  }
+
+  void onPeerAccepted(String? incomingRoom) {
+    if (_disposing || isConnected) return;
+    if (incomingRoom != null && incomingRoom != roomName) return;
+    _stopRingback();
+    phase = CallPhase.connecting;
+    notifyListeners();
+  }
+
+  void onPeerBusy(String? incomingRoom) {
+    if (_disposing) return;
+    if (incomingRoom != null && incomingRoom != roomName) return;
+    _terminate(
+      message: '$peerName is busy on another call.',
+      notifyPeer: false,
+    );
+  }
+
+  void onPeerEnded(String? incomingRoom, String? reason) {
+    if (_disposing || !hasActiveCall) return;
+    if (incomingRoom != null && incomingRoom != roomName) return;
+    _terminate(
+      message: reason == 'declined' ? 'Call declined' : 'Call ended',
+      notifyPeer: false,
+    );
+  }
+
+  /// Glare resolution: if we are calling the same friend who simultaneously
+  /// called us (and their userId is lower), switch smoothly into their room.
+  Future<void> switchForGlare({
+    required String winningRoomName,
+    required String winningCallId,
+  }) async {
+    if (_disposing || !hasActiveCall) return;
+    final pId = peerId;
+    final pName = peerName;
+    final pAvatar = peerAvatarUrl;
+    if (pId == null) return;
+
+    _terminate(message: null, notifyPeer: true, reason: 'cancelled', popScreen: false);
+    // Allow cleanup tick before re-joining the winning room.
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final ctx = pageClockNavigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    await startOrJoinCall(
+      context: ctx,
+      peerId: pId,
+      peerName: pName,
+      peerAvatarUrl: pAvatar,
+      incomingRoomName: winningRoomName,
+      incomingCallId: winningCallId,
+    );
+  }
+
+  void _handlePeerJoined() {
+    if (_disposing || phase == CallPhase.connected) return;
+    _ringTimeout?.cancel();
+    _stopRingback();
+    phase = CallPhase.connected;
+    notifyListeners();
+    _durationTimer?.cancel();
+    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      elapsedSeconds++;
+      notifyListeners();
+    });
+  }
+
+  void _startRingback() {
+    _ringbackTimer?.cancel();
+    _ringbackTimer = Timer.periodic(const Duration(milliseconds: 3500), (_) {
+      if (!isConnected && !_disposing) {
+        CompletionSoundService.playCalmChime();
+      }
+    });
+  }
+
+  void _stopRingback() {
+    _ringbackTimer?.cancel();
+    _ringbackTimer = null;
+  }
+
+  Future<bool> _ensurePermissions() async {
+    if (kIsWeb) return true;
+    if (defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      return true;
+    }
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) return false;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await Permission.bluetoothConnect.request();
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  Future<void> toggleMute() async {
+    if (_togglingMute || _disposing) return;
+    _togglingMute = true;
+    final next = !muted;
+    muted = next;
+    if (next) localSpeaking = false;
+    notifyListeners();
+    try {
+      await _room?.localParticipant?.setMicrophoneEnabled(!next);
+    } catch (_) {
+      muted = !next;
+      notifyListeners();
+    } finally {
+      _togglingMute = false;
+    }
+  }
+
+  Future<void> toggleSpeaker() async {
+    if (kIsWeb || _togglingSpeaker || _disposing) return;
+    _togglingSpeaker = true;
+    final next = !speakerOn;
+    speakerOn = next;
+    notifyListeners();
+    try {
+      await AudioManager.instance.setSpeakerOutputPreferred(
+        next,
+        force: true,
+      );
+    } catch (_) {
+      speakerOn = !next;
+      notifyListeners();
+    } finally {
+      _togglingSpeaker = false;
+    }
+  }
+
+  Future<void> toggleNoiseCancellation() async {
+    if (_togglingNoise || _disposing) return;
+    _togglingNoise = true;
+    final prev = noiseCancellation;
+    final next = !prev;
+    noiseCancellation = next;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_noiseCancellationPrefKey, next);
+
+      // livekit_client 2.16.0 requires restartTrack() to actually swap
+      // AudioCaptureOptions on an existing published mic track.
+      final local = _room?.localParticipant;
+      if (local != null) {
+        for (final pub in local.audioTrackPublications) {
+          final track = pub.track;
+          if (track is LocalAudioTrack) {
+            await track.restartTrack(_captureOptions(next));
+          }
+        }
+      }
+    } catch (_) {
+      noiseCancellation = prev;
+      notifyListeners();
+    } finally {
+      _togglingNoise = false;
+    }
+  }
+
+  Future<void> unlockWebAudio() async {
+    try {
+      await _room?.startAudio();
+      needsAudioUnlock = false;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> requestFullScreenIntentTip() async {
+    if (_promptingFsi) return;
+    _promptingFsi = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_fsiPromptedPrefKey, true);
+      await CallService.requestFullScreenIntent();
+      showFsiTip = false;
+      notifyListeners();
+    } finally {
+      _promptingFsi = false;
+    }
+  }
+
+  void minimizeCallScreen() {
+    if (!hasActiveCall || isMinimized) return;
+    isMinimized = true;
+    isScreenVisible = false;
+    notifyListeners();
+    final nav = pageClockNavigatorKey.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+    }
+  }
+
+  void restoreCallScreen() {
+    if (!hasActiveCall || isScreenVisible) return;
+    isMinimized = false;
+    isScreenVisible = true;
+    notifyListeners();
+    final nav = pageClockNavigatorKey.currentState;
+    if (nav == null) return;
+    nav.push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => const AudioCallScreen(),
+      ),
+    );
+  }
+
+  void hangUp({String reason = 'ended'}) {
+    _terminate(message: null, notifyPeer: true, reason: reason);
+  }
+
+  void _terminate({
+    String? message,
+    required bool notifyPeer,
+    String reason = 'ended',
+    bool popScreen = true,
+  }) {
+    if (_disposing) return;
+    _disposing = true;
+    _openingGuard = false;
+    _ringTimeout?.cancel();
+    _ringTimeout = null;
+    _stopRingback();
+    _durationTimer?.cancel();
+    _durationTimer = null;
+
+    final pId = peerId;
+    final rName = roomName;
+    final cId = callId;
+    final wasVisible = isScreenVisible;
+
+    phase = CallPhase.idle;
+    isMinimized = false;
+    isScreenVisible = false;
+    peerSpeaking = false;
+    localSpeaking = false;
+    needsAudioUnlock = false;
+    showFsiTip = false;
+    callId = null;
+    roomName = null;
+    peerId = null;
+    notifyListeners();
+
+    // Non-blocking remote notification & cleanup so hangup feels instant.
+    if (notifyPeer && pId != null && rName != null) {
+      unawaited(CallService.endCall(peerId: pId, roomName: rName, reason: reason));
+    }
+    unawaited(CallService.dismissCallKit(cId));
+    unawaited(_cleanupRoom());
+
+    if (popScreen && wasVisible) {
+      final nav = pageClockNavigatorKey.currentState;
+      if (nav != null && nav.canPop()) {
+        nav.pop();
+      }
+    }
+
+    if (message != null && message.isNotEmpty) {
+      final ctx = pageClockNavigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(message),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _cleanupRoom() async {
+    if (!kIsWeb) {
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
+    }
+    final listener = _roomListener;
+    _roomListener = null;
+    if (listener != null) {
+      try {
+        await listener.dispose();
+      } catch (_) {}
+    }
+    final room = _room;
+    _room = null;
+    if (room != null) {
+      try {
+        await room.disconnect();
+      } catch (_) {}
+      try {
+        await room.dispose();
+      } catch (_) {}
+    }
+  }
+}
