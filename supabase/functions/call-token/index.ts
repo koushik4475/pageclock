@@ -1,6 +1,6 @@
-// Ephemeral LiveKit 1:1 audio call JWT issuer & push wake-up for PageClock.
-// ZERO call rows are stored in the database — signaling is purely ephemeral
-// via Supabase Realtime Broadcast + FCM high-priority data messages.
+// Hardened ephemeral LiveKit 1:1 audio call signaling, HMAC invite verification,
+// short-lived JWT issuer & data-only high-priority FCM wake-up for PageClock.
+// ZERO call rows are stored in the database.
 //
 // Required Supabase secrets:
 //   SUPABASE_URL
@@ -8,10 +8,14 @@
 //   LIVEKIT_URL
 //   LIVEKIT_API_KEY
 //   LIVEKIT_API_SECRET
-// Optional (for waking backgrounded/locked Android phones):
+// Optional (for waking backgrounded/locked/killed Android phones):
 //   FCM_SERVICE_ACCOUNT_JSON
+//   CALL_SIGNING_SECRET  (falls back to HMAC derived from LIVEKIT_API_SECRET)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const INVITE_TTL_MS = 35_000;
+const JOIN_JWT_TTL_SECONDS = 90;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -33,16 +37,81 @@ function base64UrlEncode(data: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
+function hexEncode(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function signInviteRoom(opts: {
+  secret: string;
+  callId: string;
+  uidA: string;
+  uidB: string;
+  expiresAt: number;
+}): Promise<string> {
+  const [sortedA, sortedB] = opts.uidA < opts.uidB
+    ? [opts.uidA, opts.uidB]
+    : [opts.uidB, opts.uidA];
+  const msg = `${opts.callId}:${sortedA}:${sortedB}:${opts.expiresAt}`;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(opts.secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg)),
+  );
+  const shortSig = hexEncode(sig).slice(0, 24);
+  return `pc-${opts.callId}-${opts.expiresAt}-${shortSig}`;
+}
+
+async function verifyInviteRoom(opts: {
+  secret: string;
+  roomName: string;
+  uidA: string;
+  uidB: string;
+  checkExpiry: boolean;
+}): Promise<{ ok: boolean; callId?: string; expiresAt?: number; expired?: boolean }> {
+  const match = /^pc-([0-9a-f-]{36})-(\d{13})-([0-9a-f]{24})$/.exec(opts.roomName);
+  if (!match) return { ok: false };
+  const [, callId, expiresRaw, givenSig] = match;
+  const expiresAt = Number(expiresRaw);
+  if (!Number.isFinite(expiresAt)) return { ok: false };
+  const expected = await signInviteRoom({
+    secret: opts.secret,
+    callId,
+    uidA: opts.uidA,
+    uidB: opts.uidB,
+    expiresAt,
+  });
+  const expectedSig = expected.split("-").pop() ?? "";
+  if (!constantTimeEqual(givenSig, expectedSig)) return { ok: false };
+  if (opts.checkExpiry && Date.now() > expiresAt + 5_000) {
+    return { ok: false, callId, expiresAt, expired: true };
+  }
+  return { ok: true, callId, expiresAt };
+}
+
 async function mintLiveKitToken(opts: {
   apiKey: string;
   apiSecret: string;
   identity: string;
   name: string;
   roomName: string;
-  ttlSeconds?: number;
 }): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const ttl = opts.ttlSeconds ?? 3600;
   const header = base64UrlEncode(
     new TextEncoder().encode(JSON.stringify({ alg: "HS256", typ: "JWT" })),
   );
@@ -53,7 +122,7 @@ async function mintLiveKitToken(opts: {
         sub: opts.identity,
         name: opts.name,
         nbf: now - 5,
-        exp: now + ttl,
+        exp: now + JOIN_JWT_TTL_SECONDS,
         jti: crypto.randomUUID(),
         video: {
           room: opts.roomName,
@@ -79,10 +148,16 @@ async function mintLiveKitToken(opts: {
   return `${unsigned}.${base64UrlEncode(sig)}`;
 }
 
+// Cache Google OAuth token in-memory per isolate to cut call setup latency.
+let cachedOAuth: { token: string; expiresAt: number } | null = null;
+
 async function getGoogleAccessToken(sa: {
   client_email: string;
   private_key: string;
 }): Promise<string> {
+  if (cachedOAuth && Date.now() < cachedOAuth.expiresAt) {
+    return cachedOAuth.token;
+  }
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(
     new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })),
@@ -126,20 +201,57 @@ async function getGoogleAccessToken(sa: {
   });
   if (!res.ok) throw new Error(`OAuth token failed: ${res.status}`);
   const data = await res.json();
-  return data.access_token as string;
+  const token = String(data.access_token);
+  cachedOAuth = { token, expiresAt: Date.now() + 50 * 60 * 1000 };
+  return token;
 }
 
-async function sendEphemeralCallPush(
+// Relay an ephemeral event directly to a private Realtime Broadcast channel via REST.
+async function relayPrivateBroadcast(opts: {
+  supabaseUrl: string;
+  serviceKey: string;
+  targetUserId: string;
+  event: string;
+  payload: Record<string, unknown>;
+}) {
+  try {
+    const endpoint = `${opts.supabaseUrl}/realtime/v1/api/broadcast`;
+    await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        apikey: opts.serviceKey,
+        Authorization: `Bearer ${opts.serviceKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: `call-signal-${opts.targetUserId}`,
+            event: opts.event,
+            payload: opts.payload,
+            private: true,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch (err) {
+    console.warn("broadcast relay failed:", err);
+  }
+}
+
+// Data-only high-priority FCM push so Android ALWAYS invokes firebaseBackgroundMessageHandler
+// even when killed/backgrounded/locked, enabling full-screen CallKit Answer/Decline UI.
+async function sendDataOnlyCallPush(
   admin: ReturnType<typeof createClient>,
   recipientId: string,
-  opts: {
-    data: Record<string, string>;
-    title?: string;
-    body?: string;
-  },
+  data: Record<string, string>,
 ) {
   const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
-  if (!saRaw) return;
+  if (!saRaw) {
+    console.warn("FCM_SERVICE_ACCOUNT_JSON secret missing — skipping call wake-up push");
+    return;
+  }
   try {
     const sa = JSON.parse(saRaw);
     const { data: tokenRows } = await admin
@@ -154,23 +266,12 @@ async function sendEphemeralCallPush(
 
     await Promise.allSettled(
       tokenRows.map(async (row) => {
-        const message: Record<string, unknown> = {
+        const message = {
           token: row.token,
-          data: opts.data,
+          data,
           android: {
-            priority: "HIGH",
-            ttl: "35s",
-            ...(opts.title
-              ? {
-                  notification: {
-                    channel_id: "pageclock_incoming_calls_v1",
-                    sound: "calm",
-                    visibility: "PRIVATE",
-                    title: opts.title,
-                    body: opts.body ?? "",
-                  },
-                }
-              : {}),
+            priority: "high",
+            ttl: "30s",
           },
         };
         const res = await fetch(endpoint, {
@@ -182,14 +283,41 @@ async function sendEphemeralCallPush(
           body: JSON.stringify({ message }),
           signal: AbortSignal.timeout(5000),
         });
-        if (res.status === 404 || res.status === 410) {
-          await admin.from("user_push_tokens").delete().eq("token", row.token);
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          const shouldDelete =
+            res.status === 404 ||
+            res.status === 410 ||
+            (res.status === 400 &&
+              (text.includes("INVALID_ARGUMENT") || text.includes("UNREGISTERED")));
+          if (shouldDelete) {
+            await admin
+              .from("user_push_tokens")
+              .delete()
+              .eq("user_id", recipientId)
+              .eq("token", row.token);
+          }
         }
       }),
     );
   } catch (err) {
-    console.warn("ephemeral call push skipped:", err);
+    console.warn("data-only call push failed:", err);
   }
+}
+
+async function areAcceptedFriends(
+  admin: ReturnType<typeof createClient>,
+  uidA: string,
+  uidB: string,
+): Promise<boolean> {
+  const [userA, userB] = uidA < uidB ? [uidA, uidB] : [uidB, uidA];
+  const { data: link } = await admin
+    .from("friend_links")
+    .select("status")
+    .eq("user_a", userA)
+    .eq("user_b", userB)
+    .maybeSingle();
+  return link?.status === "accepted";
 }
 
 Deno.serve(async (req) => {
@@ -214,66 +342,53 @@ Deno.serve(async (req) => {
   }
   const user = userData.user;
 
+  const livekitUrl = Deno.env.get("LIVEKIT_URL")?.trim();
+  const apiKey = Deno.env.get("LIVEKIT_API_KEY")?.trim();
+  const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")?.trim();
+  if (!livekitUrl || !apiKey || !apiSecret) {
+    return json(
+      {
+        error:
+          "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets.",
+      },
+      503,
+    );
+  }
+  const signingSecret = Deno.env.get("CALL_SIGNING_SECRET")?.trim() || apiSecret;
+
   const body = await req.json().catch(() => ({}));
   const action = String(body?.action ?? "");
 
   try {
-    if (action === "end") {
-      const peerId = String(body?.peerId ?? "").trim();
-      const roomName = String(body?.roomName ?? "").trim();
-      if (peerId && roomName) {
-        await sendEphemeralCallPush(admin, peerId, {
-          data: {
-            type: "call_ended",
-            roomName,
-            reason: String(body?.reason ?? "ended"),
-          },
-        });
-      }
-      return json({ ok: true });
-    }
-
-    const livekitUrl = Deno.env.get("LIVEKIT_URL")?.trim();
-    const apiKey = Deno.env.get("LIVEKIT_API_KEY")?.trim();
-    const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")?.trim();
-    if (!livekitUrl || !apiKey || !apiSecret) {
-      return json(
-        {
-          error:
-            "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets.",
-        },
-        503,
-      );
-    }
-
-    const { data: profile } = await admin
-      .from("friend_profiles")
-      .select("display_name, avatar_url")
-      .eq("user_id", user.id)
-      .maybeSingle();
-    const displayName = String(
-      profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
-    );
-    const avatarUrl = String(profile?.avatar_url ?? "");
-
     if (action === "start") {
       const calleeId = String(body?.calleeId ?? "").trim();
       if (!calleeId || calleeId === user.id) {
         return json({ error: "Invalid calleeId" }, 400);
       }
-
-      const [userA, userB] = user.id < calleeId ? [user.id, calleeId] : [calleeId, user.id];
-      const { data: link } = await admin
-        .from("friend_links")
-        .select("status")
-        .eq("user_a", userA)
-        .eq("user_b", userB)
-        .maybeSingle();
-      if (!link || link.status !== "accepted") {
+      if (!(await areAcceptedFriends(admin, user.id, calleeId))) {
         return json({ error: "You can only call accepted friends." }, 403);
       }
 
-      const roomName = `pc-${crypto.randomUUID()}`;
+      const { data: profile } = await admin
+        .from("friend_profiles")
+        .select("display_name, avatar_url")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      const displayName = String(
+        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      );
+      const avatarUrl = String(profile?.avatar_url ?? "");
+
+      const callId = crypto.randomUUID();
+      const expiresAt = Date.now() + INVITE_TTL_MS;
+      const roomName = await signInviteRoom({
+        secret: signingSecret,
+        callId,
+        uidA: user.id,
+        uidB: calleeId,
+        expiresAt,
+      });
+
       const token = await mintLiveKitToken({
         apiKey,
         apiSecret,
@@ -282,39 +397,69 @@ Deno.serve(async (req) => {
         roomName,
       });
 
-      // Wake callee's Android phone via ephemeral high-priority FCM push (no DB write!)
-      await sendEphemeralCallPush(admin, calleeId, {
-        title: displayName,
-        body: "Incoming audio call…",
-        data: {
-          type: "incoming_call",
-          roomName,
-          callerId: user.id,
-          callerName: displayName,
-          callerAvatar: avatarUrl,
-        },
-      });
+      const ringPayload = {
+        callId,
+        roomName,
+        callerId: user.id,
+        callerName: displayName,
+        callerAvatar: avatarUrl,
+        expiresAt,
+      };
 
-      return json({ roomName, url: livekitUrl, token });
+      await Promise.allSettled([
+        relayPrivateBroadcast({
+          supabaseUrl,
+          serviceKey,
+          targetUserId: calleeId,
+          event: "ring",
+          payload: ringPayload,
+        }),
+        sendDataOnlyCallPush(admin, calleeId, {
+          type: "incoming_call",
+          call_id: callId,
+          room_name: roomName,
+          caller_id: user.id,
+          caller_name: displayName,
+          caller_avatar: avatarUrl,
+          expires_at: String(expiresAt),
+        }),
+      ]);
+
+      return json({ callId, roomName, expiresAt, url: livekitUrl, token });
     }
 
     if (action === "join") {
       const roomName = String(body?.roomName ?? "").trim();
       const peerId = String(body?.peerId ?? "").trim();
-      if (!roomName || !roomName.startsWith("pc-") || !peerId) {
-        return json({ error: "Invalid roomName or peerId" }, 400);
+      if (!roomName || !peerId || peerId === user.id) {
+        return json({ error: "Invalid call invite." }, 400);
       }
-
-      const [userA, userB] = user.id < peerId ? [user.id, peerId] : [peerId, user.id];
-      const { data: link } = await admin
-        .from("friend_links")
-        .select("status")
-        .eq("user_a", userA)
-        .eq("user_b", userB)
-        .maybeSingle();
-      if (!link || link.status !== "accepted") {
+      if (!(await areAcceptedFriends(admin, user.id, peerId))) {
         return json({ error: "You can only join calls with accepted friends." }, 403);
       }
+
+      const verified = await verifyInviteRoom({
+        secret: signingSecret,
+        roomName,
+        uidA: user.id,
+        uidB: peerId,
+        checkExpiry: true,
+      });
+      if (!verified.ok) {
+        return json(
+          { error: verified.expired ? "This call has expired." : "Invalid call invite." },
+          verified.expired ? 410 : 403,
+        );
+      }
+
+      const { data: profile } = await admin
+        .from("friend_profiles")
+        .select("display_name")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      const displayName = String(
+        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      );
 
       const token = await mintLiveKitToken({
         apiKey,
@@ -324,7 +469,112 @@ Deno.serve(async (req) => {
         roomName,
       });
 
-      return json({ roomName, url: livekitUrl, token });
+      const signalPayload = {
+        callId: verified.callId,
+        roomName,
+        userId: user.id,
+      };
+      await Promise.allSettled([
+        relayPrivateBroadcast({
+          supabaseUrl,
+          serviceKey,
+          targetUserId: peerId,
+          event: "accept",
+          payload: signalPayload,
+        }),
+        // Dismiss ringing on user's own other devices (multi-device sync).
+        relayPrivateBroadcast({
+          supabaseUrl,
+          serviceKey,
+          targetUserId: user.id,
+          event: "answered_elsewhere",
+          payload: signalPayload,
+        }),
+        sendDataOnlyCallPush(admin, user.id, {
+          type: "answered_elsewhere",
+          call_id: verified.callId ?? "",
+          room_name: roomName,
+        }),
+      ]);
+
+      return json({
+        callId: verified.callId,
+        roomName,
+        expiresAt: verified.expiresAt,
+        url: livekitUrl,
+        token,
+      });
+    }
+
+    if (action === "ringing" || action === "busy" || action === "end") {
+      const peerId = String(body?.peerId ?? "").trim();
+      const roomName = String(body?.roomName ?? "").trim();
+      const reason = String(body?.reason ?? "ended").trim();
+      if (!peerId || !roomName || peerId === user.id) {
+        return json({ error: "Invalid request" }, 400);
+      }
+      if (!(await areAcceptedFriends(admin, user.id, peerId))) {
+        return json({ error: "Forbidden" }, 403);
+      }
+      const verified = await verifyInviteRoom({
+        secret: signingSecret,
+        roomName,
+        uidA: user.id,
+        uidB: peerId,
+        checkExpiry: false,
+      });
+      if (!verified.ok) {
+        return json({ error: "Invalid call invite." }, 403);
+      }
+
+      if (action === "ringing") {
+        await relayPrivateBroadcast({
+          supabaseUrl,
+          serviceKey,
+          targetUserId: peerId,
+          event: "ringing",
+          payload: { callId: verified.callId, roomName },
+        });
+        return json({ ok: true });
+      }
+
+      const event = action === "busy" ? "busy" : "end";
+      const safeReason = action === "busy" ? "busy" : reason;
+      const tasks: Promise<unknown>[] = [
+        relayPrivateBroadcast({
+          supabaseUrl,
+          serviceKey,
+          targetUserId: peerId,
+          event,
+          payload: { callId: verified.callId, roomName, reason: safeReason },
+        }),
+      ];
+      if (action === "end") {
+        tasks.push(
+          sendDataOnlyCallPush(admin, peerId, {
+            type: "call_ended",
+            call_id: verified.callId ?? "",
+            room_name: roomName,
+            reason: safeReason,
+          }),
+          // Stop ringing on caller/callee's own other devices too.
+          relayPrivateBroadcast({
+            supabaseUrl,
+            serviceKey,
+            targetUserId: user.id,
+            event: "end",
+            payload: { callId: verified.callId, roomName, reason: safeReason },
+          }),
+          sendDataOnlyCallPush(admin, user.id, {
+            type: "call_ended",
+            call_id: verified.callId ?? "",
+            room_name: roomName,
+            reason: safeReason,
+          }),
+        );
+      }
+      await Promise.allSettled(tasks);
+      return json({ ok: true });
     }
 
     return json({ error: "Unsupported action" }, 400);

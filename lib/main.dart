@@ -15,6 +15,7 @@ import 'core/navigation/main_tab_navigation.dart';
 import 'core/navigation/initial_destination.dart';
 import 'core/engine/stopwatch_engine.dart';
 import 'core/services/notification_service.dart';
+import 'core/services/push_token_service.dart';
 import 'core/repository/session_repository.dart';
 import 'core/settings/app_settings.dart';
 import 'core/sync/sync_coordinator.dart';
@@ -26,6 +27,7 @@ import 'features/auth/application/auth_controller.dart';
 import 'features/auth/presentation/auth_dialogs.dart';
 import 'features/app_update/update_dialog.dart';
 import 'features/calendar/calendar_screen.dart';
+import 'features/calls/call_service.dart';
 import 'features/calls/incoming_call_listener.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/friends/friend_message_notifier.dart';
@@ -89,6 +91,7 @@ Future<void> main() async {
   }
 
   await NotificationService.initialize();
+  await PushTokenService.registerBackgroundHandlerEarly();
   // Request notification permission on first Android launch; audio playback does not require storage permission.
   try { await NotificationService.requestPermission(); } catch (e) { debugPrint('[Main] Notification permission request skipped: $e'); }
 
@@ -118,11 +121,15 @@ class PageClockApp extends ConsumerWidget {
     final isAuthenticated = ref.watch(authControllerProvider.select((state) => state.user != null));
 
     return MaterialApp(
+      navigatorKey: pageClockNavigatorKey,
       title: 'PageClock',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: selectedTheme,
       darkTheme: selectedTheme,
+      builder: (context, child) => IncomingCallListener(
+        child: child ?? const SizedBox.shrink(),
+      ),
       // The HTML shell already provides the web loading screen. Skip the
       // animated Flutter splash on web to avoid showing two different screens.
       // Keep the native splash for Android and iOS.
@@ -466,9 +473,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     ];
     final selectedIndex = currentIndex.clamp(0, screens.length - 1).toInt();
     final pageStack = FriendMessageNotifier(
-      child: IncomingCallListener(
-        child: IndexedStack(index: selectedIndex, children: screens),
-      ),
+      child: IndexedStack(index: selectedIndex, children: screens),
     );
 
     if (isDesktop) {

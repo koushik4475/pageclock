@@ -6,10 +6,13 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../core/services/completion_sound_service.dart';
 import 'call_service.dart';
 
 const _noiseCancellationPrefKey = 'call_noise_suppression_enabled';
+const _fsiPromptedPrefKey = 'call_fsi_prompted_once';
 
 /// Launches a full-screen ephemeral audio-only LiveKit call screen.
 /// Calls are NEVER stored in the database.
@@ -19,8 +22,20 @@ Future<void> openAudioCallScreen(
   required String peerName,
   String? peerAvatarUrl,
   String? incomingRoomName,
+  String? incomingCallId,
 }) async {
-  await Navigator.of(context, rootNavigator: true).push(
+  // Prevent stacking duplicate call screens from rapid double-taps.
+  if (CallService.activeCall.value != null) {
+    if (CallService.isCallMinimized.value) {
+      CallService.restoreMinimizedCall();
+    }
+    return;
+  }
+
+  final nav = pageClockNavigatorKey.currentState ??
+      Navigator.of(context, rootNavigator: true);
+
+  await nav.push(
     MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => AudioCallScreen(
@@ -28,6 +43,7 @@ Future<void> openAudioCallScreen(
         peerName: peerName,
         peerAvatarUrl: peerAvatarUrl,
         incomingRoomName: incomingRoomName,
+        incomingCallId: incomingCallId,
       ),
     ),
   );
@@ -40,12 +56,14 @@ class AudioCallScreen extends StatefulWidget {
     required this.peerName,
     this.peerAvatarUrl,
     this.incomingRoomName,
+    this.incomingCallId,
   });
 
   final String peerId;
   final String peerName;
   final String? peerAvatarUrl;
   final String? incomingRoomName;
+  final String? incomingCallId;
 
   @override
   State<AudioCallScreen> createState() => _AudioCallScreenState();
@@ -58,16 +76,22 @@ class _AudioCallScreenState extends State<AudioCallScreen>
   RealtimeChannel? _signalChannel;
   Timer? _durationTimer;
   Timer? _ringTimeout;
+  Timer? _ringbackTimer;
   late final AnimationController _pulseController;
 
   String? _roomName;
+  String? _callId;
   String _statusText = 'Connecting…';
   bool _muted = false;
-  bool _speakerOn = true;
+  bool _peerMuted = false;
+  bool _speakerOn = false; // Default earpiece on phones; Web hides speaker toggle.
   bool _noiseCancellation = true;
   bool _togglingNoise = false;
   bool _peerJoined = false;
   bool _closing = false;
+  bool _minimized = false;
+  bool _needsAudioUnlock = false;
+  bool _showFsiTip = false;
   int _elapsedSeconds = 0;
 
   ConnectionQuality _localQuality = ConnectionQuality.unknown;
@@ -82,6 +106,12 @@ class _AudioCallScreenState extends State<AudioCallScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat();
+    CallService.isCallScreenVisible.value = true;
+    CallService.isCallMinimized.value = false;
+    CallService.registerActiveCallCallbacks(
+      onRestore: _restoreFromMiniBar,
+      onHangUp: () => _hangUp(),
+    );
     _initPrefsAndCall();
   }
 
@@ -92,58 +122,64 @@ class _AudioCallScreenState extends State<AudioCallScreen>
       if (saved != null && mounted) {
         setState(() => _noiseCancellation = saved);
       }
+      if (CallService.isAndroid &&
+          !(prefs.getBool(_fsiPromptedPrefKey) ?? false)) {
+        final canFsi = await CallService.canUseFullScreenIntent();
+        if (!canFsi && mounted) {
+          setState(() => _showFsiTip = true);
+        }
+      }
     } catch (_) {}
     await _startOrJoin();
   }
 
-  Future<bool> _ensureMicPermission() async {
+  Future<bool> _ensurePermissions() async {
     if (kIsWeb) return true;
     if (defaultTargetPlatform != TargetPlatform.android &&
         defaultTargetPlatform != TargetPlatform.iOS) {
       return true;
     }
-    final status = await Permission.microphone.request();
-    return status.isGranted;
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) return false;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // Best-effort Bluetooth headset routing permission on Android 12+.
+      try {
+        await Permission.bluetoothConnect.request();
+      } catch (_) {}
+    }
+    return true;
   }
 
   AudioCaptureOptions _captureOptions(bool noiseCancel) {
     return AudioCaptureOptions(
       echoCancellation: true,
       noiseSuppression: noiseCancel,
-      // When Noise Cancellation is OFF, also turn off aggressive AGC so quiet
-      // words are never gated or clipped.
+      // When Noise Cancellation is OFF, disable aggressive gating/AGC/HPF/typing
+      // filters so quiet words are never clipped.
       autoGainControl: noiseCancel,
       highPassFilter: noiseCancel,
+      typingNoiseDetection: noiseCancel,
+      // Keep mic stream warm on Mute/Unmute so first syllables are never clipped.
+      stopAudioCaptureOnMute: false,
     );
   }
 
   Future<void> _startOrJoin() async {
     try {
-      final hasMic = await _ensureMicPermission();
+      final hasMic = await _ensurePermissions();
       if (!hasMic) {
         _finishWithMessage('Microphone permission is required for audio calls.');
         return;
       }
 
-      if (!mounted) return;
-      setState(() => _statusText = _isIncoming ? 'Joining…' : 'Calling…');
-
-      final me = Supabase.instance.client.auth.currentUser;
-      final myUid = me?.id;
-      String myName = me?.email?.split('@').first ?? 'PageClock user';
-      String? myAvatar;
-      if (myUid != null && !_isIncoming) {
+      if (!kIsWeb) {
         try {
-          final row = await Supabase.instance.client
-              .from('friend_profiles')
-              .select('display_name, avatar_url')
-              .eq('user_id', myUid)
-              .maybeSingle();
-          final fetched = (row?['display_name'] as String?)?.trim();
-          if (fetched != null && fetched.isNotEmpty) myName = fetched;
-          myAvatar = row?['avatar_url'] as String?;
+          await WakelockPlus.enable();
         } catch (_) {}
       }
+
+      if (!mounted) return;
+      setState(() => _statusText = _isIncoming ? 'Joining…' : 'Calling…');
 
       final payload = _isIncoming
           ? await CallService.joinCall(
@@ -152,37 +188,61 @@ class _AudioCallScreenState extends State<AudioCallScreen>
             )
           : await CallService.startAudioCall(
               calleeId: widget.peerId,
-              callerName: myName,
-              callerAvatarUrl: myAvatar,
             );
 
       if (!mounted || _closing) {
-        await CallService.endCall(peerId: widget.peerId, roomName: payload.roomName);
+        await CallService.endCall(
+          peerId: widget.peerId,
+          roomName: payload.roomName,
+        );
         return;
       }
 
       _roomName = payload.roomName;
+      _callId = payload.callId.isNotEmpty
+          ? payload.callId
+          : (widget.incomingCallId ?? payload.roomName);
+
+      CallService.activeCall.value = ActiveCallSnapshot(
+        callId: _callId!,
+        roomName: payload.roomName,
+        peerId: widget.peerId,
+        peerName: widget.peerName,
+        peerAvatarUrl: widget.peerAvatarUrl,
+        isIncoming: _isIncoming,
+      );
+
+      final myUid = Supabase.instance.client.auth.currentUser?.id;
       if (myUid != null) {
-        _subscribeToEphemeralSignals(myUid, payload.roomName);
+        _subscribeToSignals(myUid, payload.roomName);
       }
 
       if (!_isIncoming) {
-        setState(() => _statusText = 'Ringing…');
+        setState(() => _statusText = 'Calling…');
+        _startRingback();
         _ringTimeout = Timer(const Duration(seconds: 35), () {
           if (!_peerJoined && !_closing && mounted) {
             _hangUp(reason: 'missed', status: 'No answer');
+          }
+        });
+      } else {
+        // Guard against caller disappearing before callee enters room.
+        _ringTimeout = Timer(const Duration(seconds: 25), () {
+          if (!_peerJoined && !_closing && mounted) {
+            _hangUp(reason: 'ended', status: 'Call ended');
           }
         });
       }
 
       final room = Room(
         roomOptions: RoomOptions(
-          adaptiveStream: true,
-          dynacast: true,
           defaultAudioCaptureOptions: _captureOptions(_noiseCancellation),
-          // Disable DTX so Opus never clips the start/end of quiet words or breaks voices.
+          // Continuous speech: dtx=false prevents clipped word starts;
+          // red=true recovers dropped packets on weak mobile networks.
           defaultAudioPublishOptions: const AudioPublishOptions(
             dtx: false,
+            red: true,
+            encoding: AudioEncoding(maxBitrate: 32000),
           ),
         ),
       );
@@ -205,6 +265,25 @@ class _AudioCallScreenState extends State<AudioCallScreen>
             }
           });
         })
+        ..on<TrackMutedEvent>((e) {
+          if (e.participant is RemoteParticipant &&
+              e.publication.kind == TrackType.AUDIO &&
+              mounted) {
+            setState(() => _peerMuted = true);
+          }
+        })
+        ..on<TrackUnmutedEvent>((e) {
+          if (e.participant is RemoteParticipant &&
+              e.publication.kind == TrackType.AUDIO &&
+              mounted) {
+            setState(() => _peerMuted = false);
+          }
+        })
+        ..on<AudioPlaybackStatusChanged>((e) {
+          if (kIsWeb && mounted) {
+            setState(() => _needsAudioUnlock = !e.isPlaying);
+          }
+        })
         ..on<RoomReconnectingEvent>((_) {
           if (mounted && !_closing) {
             setState(() {
@@ -215,7 +294,10 @@ class _AudioCallScreenState extends State<AudioCallScreen>
         })
         ..on<RoomReconnectedEvent>((_) {
           if (mounted && !_closing) {
-            setState(() => _statusText = _peerJoined ? 'Connected' : 'Ringing…');
+            setState(() {
+              _localQuality = ConnectionQuality.unknown;
+              _statusText = _peerJoined ? 'Connected' : 'Ringing…';
+            });
           }
         })
         ..on<RoomDisconnectedEvent>((_) {
@@ -225,16 +307,9 @@ class _AudioCallScreenState extends State<AudioCallScreen>
         });
 
       await room.connect(payload.url, payload.token);
-      await room.localParticipant?.setMicrophoneEnabled(
-        true,
-        audioCaptureOptions: _captureOptions(_noiseCancellation),
-      );
-
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        await room.setSpeakerOn(_speakerOn);
-      }
 
       if (!mounted || _closing) {
+        await listener.dispose();
         await room.disconnect();
         await room.dispose();
         return;
@@ -242,6 +317,43 @@ class _AudioCallScreenState extends State<AudioCallScreen>
 
       _room = room;
       _roomListener = listener;
+
+      try {
+        await room.localParticipant?.setMicrophoneEnabled(
+          true,
+          audioCaptureOptions: _captureOptions(_noiseCancellation),
+        );
+      } catch (e) {
+        if (kIsWeb) {
+          final msg = e.toString().toLowerCase();
+          if (msg.contains('notallowed') || msg.contains('permission')) {
+            _finishWithMessage(
+              'Microphone access denied in browser. Allow mic permission and retry.',
+            );
+            return;
+          }
+          if (msg.contains('notfound') || msg.contains('device')) {
+            _finishWithMessage('No microphone found on this device.');
+            return;
+          }
+        }
+        rethrow;
+      }
+
+      if (kIsWeb && !room.canPlaybackAudio) {
+        if (mounted) setState(() => _needsAudioUnlock = true);
+      }
+
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)) {
+        try {
+          await AudioManager.instance.setSpeakerOutputPreferred(
+            _speakerOn,
+            force: true,
+          );
+        } catch (_) {}
+      }
 
       if (room.remoteParticipants.isNotEmpty) {
         _handlePeerJoined();
@@ -253,29 +365,73 @@ class _AudioCallScreenState extends State<AudioCallScreen>
     }
   }
 
-  void _subscribeToEphemeralSignals(String myUid, String roomName) {
-    _signalChannel?.unsubscribe();
-    _signalChannel = Supabase.instance.client
-        .channel('${CallService.signalChannelName(myUid)}-active')
+  void _startRingback() {
+    _ringbackTimer?.cancel();
+    _ringbackTimer = Timer.periodic(const Duration(milliseconds: 3500), (_) {
+      if (!_peerJoined && !_closing && mounted) {
+        CompletionSoundService.playCalmChime();
+      }
+    });
+  }
+
+  void _stopRingback() {
+    _ringbackTimer?.cancel();
+    _ringbackTimer = null;
+  }
+
+  void _subscribeToSignals(String myUid, String roomName) {
+    final client = Supabase.instance.client;
+    final old = _signalChannel;
+    _signalChannel = null;
+    if (old != null) {
+      client.removeChannel(old);
+    }
+
+    // Matches the canonical private topic `call-signal-<uid>` used by CallService
+    // and the `call-token` Edge Function.
+    _signalChannel = client
+        .channel(
+          CallService.signalChannelName(myUid),
+          opts: const RealtimeChannelConfig(private: true),
+        )
         .onBroadcast(
-          event: 'end',
-          callback: (payload) {
-            if (!mounted || _closing) return;
-            final r = payload['roomName'] as String?;
-            if (r != null && r != roomName) return;
-            final reason = payload['reason'] as String?;
-            _finishWithMessage(reason == 'declined' ? 'Call declined' : 'Call ended');
+          event: 'ringing',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            if (!mounted || _closing || _peerJoined) return;
+            if (p['roomName'] != null && p['roomName'] != roomName) return;
+            setState(() => _statusText = 'Ringing…');
           },
         )
         .onBroadcast(
           event: 'accept',
-          callback: (payload) {
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            if (!mounted || _closing || _peerJoined) return;
+            if (p['roomName'] != null && p['roomName'] != roomName) return;
+            _stopRingback();
+            setState(() => _statusText = 'Connecting audio…');
+          },
+        )
+        .onBroadcast(
+          event: 'busy',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
             if (!mounted || _closing) return;
-            final r = payload['roomName'] as String?;
-            if (r != null && r != roomName) return;
-            if (!_peerJoined) {
-              setState(() => _statusText = 'Connecting audio…');
-            }
+            if (p['roomName'] != null && p['roomName'] != roomName) return;
+            _finishWithMessage('${widget.peerName} is busy on another call.');
+          },
+        )
+        .onBroadcast(
+          event: 'end',
+          callback: (raw) {
+            final p = CallService.unwrapBroadcastPayload(raw);
+            if (!mounted || _closing) return;
+            if (p['roomName'] != null && p['roomName'] != roomName) return;
+            final reason = p['reason'] as String?;
+            _finishWithMessage(
+              reason == 'declined' ? 'Call declined' : 'Call ended',
+            );
           },
         )
         .subscribe();
@@ -284,6 +440,7 @@ class _AudioCallScreenState extends State<AudioCallScreen>
   void _handlePeerJoined() {
     if (_peerJoined || _closing || !mounted) return;
     _ringTimeout?.cancel();
+    _stopRingback();
     setState(() {
       _peerJoined = true;
       _statusText = 'Connected';
@@ -306,7 +463,10 @@ class _AudioCallScreenState extends State<AudioCallScreen>
     if (kIsWeb) return;
     final next = !_speakerOn;
     try {
-      await _room?.setSpeakerOn(next);
+      await AudioManager.instance.setSpeakerOutputPreferred(
+        next,
+        force: true,
+      );
       if (mounted) setState(() => _speakerOn = next);
     } catch (_) {}
   }
@@ -322,14 +482,17 @@ class _AudioCallScreenState extends State<AudioCallScreen>
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_noiseCancellationPrefKey, next);
 
+      // In livekit_client 2.16.0, setMicrophoneEnabled() ignores new
+      // AudioCaptureOptions on an existing publication — call restartTrack()
+      // directly on the LocalAudioTrack to actually swap capture processing!
       final local = _room?.localParticipant;
-      if (local != null && !_muted) {
-        // Re-apply audio capture options live without disconnecting the call.
-        await local.setMicrophoneEnabled(false);
-        await local.setMicrophoneEnabled(
-          true,
-          audioCaptureOptions: _captureOptions(next),
-        );
+      if (local != null) {
+        for (final pub in local.audioTrackPublications) {
+          final track = pub.track;
+          if (track is LocalAudioTrack) {
+            await track.restartTrack(_captureOptions(next));
+          }
+        }
       }
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -349,35 +512,62 @@ class _AudioCallScreenState extends State<AudioCallScreen>
     }
   }
 
-  ConnectionQuality get _effectiveQuality {
-    // Show the worse of local/peer quality when both are known so issues surface early.
-    int rank(ConnectionQuality q) {
-      switch (q) {
-        case ConnectionQuality.excellent:
-          return 4;
-        case ConnectionQuality.good:
-          return 3;
-        case ConnectionQuality.poor:
-          return 2;
-        case ConnectionQuality.lost:
-          return 1;
-        case ConnectionQuality.unknown:
-          return 0;
-      }
-    }
-
-    final lr = rank(_localQuality);
-    final pr = rank(_peerQuality);
-    if (lr == 0 && pr == 0) return ConnectionQuality.unknown;
-    if (lr == 0) return _peerQuality;
-    if (pr == 0) return _localQuality;
-    return lr <= pr ? _localQuality : _peerQuality;
+  Future<void> _unlockWebAudio() async {
+    try {
+      await _room?.startAudio();
+      if (mounted) setState(() => _needsAudioUnlock = false);
+    } catch (_) {}
   }
 
-  Future<void> _hangUp({String reason = 'ended', String status = 'Call ended'}) async {
+  Future<void> _enableFullScreenIntentSetting() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_fsiPromptedPrefKey, true);
+    } catch (_) {}
+    await CallService.requestFullScreenIntent();
+    if (mounted) setState(() => _showFsiTip = false);
+  }
+
+  void _minimizeCall() {
+    if (_closing || _minimized) return;
+    _minimized = true;
+    CallService.isCallMinimized.value = true;
+    CallService.isCallScreenVisible.value = false;
+    final nav = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    if (route != null && route.isCurrent && nav.canPop()) {
+      nav.pop();
+    }
+  }
+
+  void _restoreFromMiniBar() {
+    if (_closing) return;
+    _minimized = false;
+    CallService.isCallMinimized.value = false;
+    final nav = pageClockNavigatorKey.currentState;
+    if (nav == null) return;
+    nav.push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => AudioCallScreen(
+          peerId: widget.peerId,
+          peerName: widget.peerName,
+          peerAvatarUrl: widget.peerAvatarUrl,
+          incomingRoomName: _roomName,
+          incomingCallId: _callId,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _hangUp({
+    String reason = 'ended',
+    String status = 'Call ended',
+  }) async {
     if (_closing) return;
     _closing = true;
     _ringTimeout?.cancel();
+    _stopRingback();
     _durationTimer?.cancel();
     if (mounted) setState(() => _statusText = status);
 
@@ -397,6 +587,7 @@ class _AudioCallScreenState extends State<AudioCallScreen>
     if (_closing) return;
     _closing = true;
     _ringTimeout?.cancel();
+    _stopRingback();
     _durationTimer?.cancel();
     _disposeRoom();
     if (!mounted) return;
@@ -410,14 +601,31 @@ class _AudioCallScreenState extends State<AudioCallScreen>
   }
 
   void _closeScreen() {
+    CallService.activeCall.value = null;
+    CallService.isCallMinimized.value = false;
+    CallService.isCallScreenVisible.value = false;
+    CallService.registerActiveCallCallbacks(onRestore: null, onHangUp: null);
     if (!mounted) return;
-    final nav = Navigator.of(context, rootNavigator: true);
-    if (nav.canPop()) nav.pop();
+    final route = ModalRoute.of(context);
+    final nav = Navigator.of(context);
+    if (route != null && route.isActive) {
+      nav.removeRoute(route);
+    }
   }
 
   Future<void> _disposeRoom() async {
-    _signalChannel?.unsubscribe();
+    if (!kIsWeb) {
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
+    }
+    final old = _signalChannel;
     _signalChannel = null;
+    if (old != null) {
+      try {
+        await Supabase.instance.client.removeChannel(old);
+      } catch (_) {}
+    }
     await _roomListener?.dispose();
     _roomListener = null;
     final room = _room;
@@ -434,11 +642,21 @@ class _AudioCallScreenState extends State<AudioCallScreen>
 
   @override
   void dispose() {
-    _closing = true;
-    _ringTimeout?.cancel();
-    _durationTimer?.cancel();
+    // When minimized, keep the call alive in background; otherwise tear down.
+    if (!_minimized) {
+      _closing = true;
+      _ringTimeout?.cancel();
+      _stopRingback();
+      _durationTimer?.cancel();
+      _disposeRoom();
+      if (CallService.activeCall.value?.roomName == _roomName) {
+        CallService.activeCall.value = null;
+        CallService.isCallMinimized.value = false;
+        CallService.isCallScreenVisible.value = false;
+        CallService.registerActiveCallCallbacks(onRestore: null, onHangUp: null);
+      }
+    }
     _pulseController.dispose();
-    _disposeRoom();
     super.dispose();
   }
 
@@ -449,7 +667,8 @@ class _AudioCallScreenState extends State<AudioCallScreen>
   }
 
   String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
     return (parts.first[0] + parts.last[0]).toUpperCase();
@@ -469,25 +688,40 @@ class _AudioCallScreenState extends State<AudioCallScreen>
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _hangUp();
+        if (!didPop) _minimizeCall();
       },
       child: Scaffold(
         backgroundColor: bg,
         body: SafeArea(
           child: Column(
             children: [
-              // Top bar: live status + Wi-Fi/Network strength indicator
+              // Top bar: minimize + status + separate local/peer signal bars
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 child: Row(
                   children: [
+                    IconButton(
+                      tooltip: 'Minimize call',
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: Colors.white70,
+                        size: 28,
+                      ),
+                      onPressed: _minimizeCall,
+                    ),
+                    const SizedBox(width: 4),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
                       decoration: BoxDecoration(
-                        color: (_peerJoined ? emerald : accent).withValues(alpha: 0.14),
+                        color: (_peerJoined ? emerald : accent)
+                            .withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(
-                          color: (_peerJoined ? emerald : accent).withValues(alpha: 0.35),
+                          color: (_peerJoined ? emerald : accent)
+                              .withValues(alpha: 0.35),
                         ),
                       ),
                       child: Row(
@@ -498,9 +732,9 @@ class _AudioCallScreenState extends State<AudioCallScreen>
                             size: 14,
                             color: _peerJoined ? emerald : accent,
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 5),
                           Text(
-                            _peerJoined ? 'HD Audio • No DB' : 'Audio call',
+                            _peerJoined ? 'Connected' : 'Audio',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
@@ -511,10 +745,69 @@ class _AudioCallScreenState extends State<AudioCallScreen>
                       ),
                     ),
                     const Spacer(),
-                    _SignalStrengthBadge(quality: _effectiveQuality),
+                    _SignalStrengthBadge(
+                      labelPrefix: 'You',
+                      quality: _localQuality,
+                    ),
+                    if (_peerJoined) ...[
+                      const SizedBox(width: 6),
+                      _SignalStrengthBadge(
+                        labelPrefix: 'Peer',
+                        quality: _peerQuality,
+                      ),
+                    ],
                   ],
                 ),
               ),
+
+              if (_needsAudioUnlock)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: ActionChip(
+                    avatar: const Icon(Icons.volume_up_rounded, size: 16),
+                    label: const Text('Tap to enable call audio'),
+                    onPressed: _unlockWebAudio,
+                  ),
+                ),
+
+              if (_showFsiTip)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Material(
+                    color: const Color(0xFF1F2937),
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _enableFullScreenIntentSetting,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.fullscreen_rounded,
+                              size: 16,
+                              color: Color(0xFFFF7A18),
+                            ),
+                            SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Allow full-screen incoming calls on lock screen',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
 
               const Spacer(),
 
@@ -541,7 +834,8 @@ class _AudioCallScreenState extends State<AudioCallScreen>
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(
-                            color: (_peerJoined ? emerald : accent).withValues(alpha: 0.45),
+                            color: (_peerJoined ? emerald : accent)
+                                .withValues(alpha: 0.45),
                             width: 3,
                           ),
                         ),
@@ -610,7 +904,32 @@ class _AudioCallScreenState extends State<AudioCallScreen>
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(height: 12),
+              if (_peerMuted) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.mic_off_rounded, size: 13, color: Colors.white70),
+                      SizedBox(width: 5),
+                      Text(
+                        'Muted',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
               Text(
                 _noiseCancellation
                     ? 'Noise cancellation ON • Continuous speech'
@@ -660,7 +979,7 @@ class _AudioCallScreenState extends State<AudioCallScreen>
                           icon: _speakerOn
                               ? Icons.volume_up_rounded
                               : Icons.hearing_rounded,
-                          label: 'Speaker',
+                          label: _speakerOn ? 'Speaker ON' : 'Earpiece',
                           active: _speakerOn,
                           onTap: _toggleSpeaker,
                         ),
@@ -699,7 +1018,12 @@ class _AudioCallScreenState extends State<AudioCallScreen>
 }
 
 class _SignalStrengthBadge extends StatelessWidget {
-  const _SignalStrengthBadge({required this.quality});
+  const _SignalStrengthBadge({
+    required this.labelPrefix,
+    required this.quality,
+  });
+
+  final String labelPrefix;
   final ConnectionQuality quality;
 
   @override
@@ -709,44 +1033,44 @@ class _SignalStrengthBadge extends StatelessWidget {
       ConnectionQuality.good => (3, const Color(0xFF4ADE80), 'Good'),
       ConnectionQuality.poor => (2, const Color(0xFFF59E0B), 'Weak'),
       ConnectionQuality.lost => (1, const Color(0xFFEF4444), 'Poor'),
-      ConnectionQuality.unknown => (2, const Color(0xFF7D8A9E), 'Checking'),
+      ConnectionQuality.unknown => (2, const Color(0xFF7D8A9E), '…'),
     };
 
     return Tooltip(
-      message: 'Network quality: $label',
+      message: '$labelPrefix network: $label',
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(
-              height: 14,
+              height: 12,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: List.generate(4, (i) {
                   final active = i < bars;
                   return Container(
-                    width: 3,
-                    height: 5.0 + (i * 3.0),
-                    margin: EdgeInsets.only(right: i < 3 ? 2 : 0),
+                    width: 2.5,
+                    height: 4.0 + (i * 2.5),
+                    margin: EdgeInsets.only(right: i < 3 ? 1.5 : 0),
                     decoration: BoxDecoration(
                       color: active ? color : Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(2),
+                      borderRadius: BorderRadius.circular(1.5),
                     ),
                   );
                 }),
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Text(
-              label,
+              labelPrefix,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10,
                 fontWeight: FontWeight.w700,
                 color: color,
               ),
