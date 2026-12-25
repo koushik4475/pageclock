@@ -53,6 +53,7 @@ class SessionExportService {
     if (rows.length <= 1) return [];
 
     final result = <ReadingSession>[];
+    final seenSessionIds = <String>{};
     for (int i = 1; i < rows.length; i++) {
       final row = rows[i];
       if (row.length < 12) {
@@ -65,6 +66,9 @@ class SessionExportService {
         final id = row[0].toString().trim();
         if (id.isEmpty) {
           throw const FormatException('Session ID cannot be empty.');
+        }
+        if (!seenSessionIds.add(id)) {
+          throw FormatException('Duplicate session ID "$id" in CSV backup.');
         }
 
         final startedAt = int.parse(row[1].toString());
@@ -281,15 +285,22 @@ class SessionExportService {
 
   static List<ReadingSession> _decodeSessions(List<dynamic> rawSessions) {
     final sessions = <ReadingSession>[];
+    final seenSessionIds = <String>{};
     for (var index = 0; index < rawSessions.length; index++) {
       final item = rawSessions[index];
       if (item is! Map) {
         throw FormatException('Session ${index + 1} must be an object.');
       }
       try {
-        sessions.add(
-          ReadingSession.fromMap(Map<String, dynamic>.from(item)),
+        final session = ReadingSession.fromMap(
+          Map<String, dynamic>.from(item),
         );
+        if (!seenSessionIds.add(session.id)) {
+          throw FormatException(
+            'Duplicate session ID "${session.id}" in JSON backup.',
+          );
+        }
+        sessions.add(session);
       } catch (error) {
         throw FormatException('Session ${index + 1} is invalid: $error');
       }
