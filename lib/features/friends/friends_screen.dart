@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../calls/audio_call_screen.dart';
+import '../calls/call_service.dart';
 import 'friend_unread_provider.dart';
 import 'friends_workspace.dart';
 import 'package:flutter/material.dart';
@@ -1173,6 +1174,31 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     value: discoverableByName,
                     onChanged: _setDiscoverableByName,
                   ),
+                  if (CallService.isAndroid) ...[
+                    Divider(height: 18, color: hairline),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      leading: const Icon(Icons.ring_volume_rounded, size: 20, color: Color(0xFFFF7A18)),
+                      title: Text('Full-screen incoming calls', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
+                      subtitle: Text('Allow lock-screen & pop-up call alerts (Android 14+).', style: TextStyle(fontSize: 12, color: muted)),
+                      trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                      onTap: () async {
+                        final can = await CallService.canUseFullScreenIntent();
+                        if (!mounted) return;
+                        if (can) {
+                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                            const SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              content: Text('Full-screen incoming calls are already allowed!'),
+                            ),
+                          );
+                        } else {
+                          await CallService.requestFullScreenIntent();
+                        }
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),

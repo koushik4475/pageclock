@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/calls/call_service.dart';
@@ -11,8 +12,13 @@ import '../../features/calls/call_service.dart';
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
   try {
-    await Firebase.initializeApp();
+    WidgetsFlutterBinding.ensureInitialized();
   } catch (_) {}
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    debugPrint('[PushTokenService] bg Firebase init warning: $e');
+  }
 
   final data = message.data;
   final type = data['type'] as String?;
@@ -27,7 +33,7 @@ Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
 
     if (callId.isEmpty || roomName.isEmpty || callerId.isEmpty) return;
     if (expiresAtMs > 0 &&
-        DateTime.now().millisecondsSinceEpoch > expiresAtMs) {
+        DateTime.now().millisecondsSinceEpoch > expiresAtMs + 2000) {
       return;
     }
 
@@ -75,6 +81,64 @@ class PushTokenService {
     }
   }
 
+  static Future<void> _ensureListenersRegistered() async {
+    if (_initialized) return;
+    _initialized = true; // Set synchronously before any await to avoid duplicates.
+    try {
+      FirebaseMessaging.instance.onTokenRefresh.listen((token) {
+        _uploadToken(token);
+      });
+      FirebaseMessaging.onMessage.listen((message) {
+        final type = message.data['type'] as String?;
+        if (type == 'incoming_call' ||
+            type == 'call_ended' ||
+            type == 'cancel_call' ||
+            type == 'answered_elsewhere') {
+          _foregroundCallHandler?.call(
+            Map<String, dynamic>.from(message.data),
+          );
+        }
+      });
+      FirebaseMessaging.onMessageOpenedApp.listen((message) {
+        final type = message.data['type'] as String?;
+        if (type == 'incoming_call') {
+          _foregroundCallHandler?.call(
+            Map<String, dynamic>.from(message.data),
+          );
+        }
+      });
+      final initial = await FirebaseMessaging.instance.getInitialMessage();
+      if (initial != null && initial.data['type'] == 'incoming_call') {
+        _foregroundCallHandler?.call(
+          Map<String, dynamic>.from(initial.data),
+        );
+      }
+    } catch (e) {
+      _initialized = false;
+      debugPrint('[PushTokenService] Listener setup warning: $e');
+    }
+  }
+
+  /// Always syncs the device FCM token when signed in so incoming calls work
+  /// even before the user visits Settings to toggle message notifications.
+  static Future<void> syncCallPushToken() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (!_earlyRegistered) {
+        await registerBackgroundHandlerEarly();
+      }
+      await _ensureListenersRegistered();
+      final client = Supabase.instance.client;
+      if (client.auth.currentUser == null) return;
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null && token.isNotEmpty) {
+        await _uploadToken(token);
+      }
+    } catch (e) {
+      debugPrint('[PushTokenService] Call token sync skipped: $e');
+    }
+  }
+
   static Future<void> initializeAndSync({
     bool notificationsEnabled = true,
   }) async {
@@ -83,37 +147,7 @@ class PushTokenService {
       if (!_earlyRegistered) {
         await registerBackgroundHandlerEarly();
       }
-      if (!_initialized) {
-        FirebaseMessaging.instance.onTokenRefresh.listen((token) {
-          _uploadToken(token);
-        });
-        FirebaseMessaging.onMessage.listen((message) {
-          final type = message.data['type'] as String?;
-          if (type == 'incoming_call' ||
-              type == 'call_ended' ||
-              type == 'cancel_call' ||
-              type == 'answered_elsewhere') {
-            _foregroundCallHandler?.call(
-              Map<String, dynamic>.from(message.data),
-            );
-          }
-        });
-        FirebaseMessaging.onMessageOpenedApp.listen((message) {
-          final type = message.data['type'] as String?;
-          if (type == 'incoming_call') {
-            _foregroundCallHandler?.call(
-              Map<String, dynamic>.from(message.data),
-            );
-          }
-        });
-        final initial = await FirebaseMessaging.instance.getInitialMessage();
-        if (initial != null && initial.data['type'] == 'incoming_call') {
-          _foregroundCallHandler?.call(
-            Map<String, dynamic>.from(initial.data),
-          );
-        }
-        _initialized = true;
-      }
+      await _ensureListenersRegistered();
 
       if (!notificationsEnabled) return;
 

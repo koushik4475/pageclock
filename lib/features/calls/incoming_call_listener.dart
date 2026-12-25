@@ -36,7 +36,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   StreamSubscription<CallEvent?>? _callkitSub;
   Timer? _ringTimer;
   Timer? _autoTimeoutTimer;
+  Timer? _resubscribeTimer;
   late final AnimationController _acceptPulse;
+  bool _channelJoined = false;
+  int _syncSeq = 0;
 
   String? _userId;
   String? _incomingCallId;
@@ -64,11 +67,12 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
             WidgetsBinding.instance.lifecycleState == null;
 
     PushTokenService.setForegroundCallHandler(_onFcmCallData);
+    PushTokenService.syncCallPushToken();
     _listenAuthChanges();
     _listenCallKitEvents();
     _syncChannel();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkColdStartAcceptedCall();
+      _checkColdStartCalls();
     });
   }
 
@@ -76,8 +80,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
     if (_appResumed) {
+      PushTokenService.syncCallPushToken();
       _syncChannel(forceResubscribe: false);
-      _checkColdStartAcceptedCall();
+      _checkColdStartCalls();
     }
   }
 
@@ -86,7 +91,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       _authSub =
           Supabase.instance.client.auth.onAuthStateChange.listen((state) {
         final nextUid = state.session?.user.id;
-        if (nextUid != _userId) {
+        final isRefresh = state.event == AuthChangeEvent.tokenRefreshed;
+        if (nextUid != _userId || isRefresh) {
+          if (nextUid != null) {
+            PushTokenService.syncCallPushToken();
+          }
           _syncChannel(forceResubscribe: true);
         }
       });
@@ -102,10 +111,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           final extra = callKitParams.extra ?? const <String, dynamic>{};
           _acceptFromCallKit(extra, callKitParams.id);
         case CallEventActionCallDecline(:final callKitParams):
+          // CRITICAL: flutter_callkit_incoming emits ACTION_CALL_DECLINE when
+          // we programmatically dismiss an unaccepted ringing call during Accept!
+          if (CallService.consumeSuppressedDecline(callKitParams.id)) {
+            break;
+          }
           final extra = callKitParams.extra ?? const <String, dynamic>{};
           final roomName = (extra['roomName'] as String?) ?? '';
           final callerId = (extra['callerId'] as String?) ?? '';
-          _stopRingingUi();
+          _stopRingingUi(dismissCallKit: false);
           if (roomName.isNotEmpty && callerId.isNotEmpty) {
             CallService.endCall(
               peerId: callerId,
@@ -113,7 +127,6 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
               reason: 'declined',
             );
           }
-          CallService.dismissCallKit(callKitParams.id);
         case CallEventActionCallEnded(:final callKitParams):
           if (_incomingCallId == callKitParams.id) {
             _stopRingingUi();
@@ -128,13 +141,12 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     });
   }
 
-  Future<void> _checkColdStartAcceptedCall() async {
+  Future<void> _checkColdStartCalls() async {
     if (!CallService.isAndroid || _handlingAccept) return;
     if (CallController.instance.hasActiveCall) return;
     try {
       final calls = await FlutterCallkitIncoming.activeCalls();
       for (final call in calls) {
-        if (!call.isAccepted) continue;
         final extra = call.extra ?? const <String, dynamic>{};
         final roomName = (extra['roomName'] as String?) ?? '';
         final callerId = (extra['callerId'] as String?) ?? '';
@@ -145,8 +157,25 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           await CallService.dismissCallKit(call.id);
           continue;
         }
-        await _acceptFromCallKit(extra, call.id);
-        break;
+        if (call.isAccepted) {
+          await _acceptFromCallKit(extra, call.id);
+          break;
+        }
+        // Unaccepted ringing call still live when user opened PageClock manually!
+        // Dismiss CallKit quietly (suppressing its spurious DECLINE event) so
+        // only the in-app full-screen ring plays (no double-ring sound!).
+        if (_incomingRoomName == null) {
+          await CallService.dismissCallKit(call.id, suppressDeclineEvent: true);
+          await _handleIncomingRing({
+            'callId': (extra['callId'] as String?) ?? call.id,
+            'roomName': roomName,
+            'callerId': callerId,
+            'callerName': (extra['callerName'] as String?) ?? call.nameCaller ?? 'Friend',
+            'callerAvatar': (extra['callerAvatar'] as String?) ?? call.avatar ?? '',
+            'expiresAt': expiresAt,
+          });
+          break;
+        }
       }
     } catch (_) {}
   }
@@ -165,8 +194,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     // Wait until Navigator is mounted before dismissing CallKit (cold-start fix).
     final navCtx = pageClockNavigatorKey.currentContext;
     if (navCtx == null || !navCtx.mounted) {
+      if (!mounted) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _acceptFromCallKit(extra, callId);
+        if (mounted) _acceptFromCallKit(extra, callId);
       });
       return;
     }
@@ -219,20 +249,28 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     }
   }
 
-  void _syncChannel({bool forceResubscribe = false}) {
+  Future<void> _syncChannel({bool forceResubscribe = false}) async {
     final SupabaseClient client;
     try {
       client = Supabase.instance.client;
     } catch (_) {
       return;
     }
-    final uid = client.auth.currentUser?.id;
-    if (!forceResubscribe && uid == _userId && _channel != null) return;
+    final session = client.auth.currentSession;
+    final uid = session?.user.id ?? client.auth.currentUser?.id;
+    final isHealthy = _channel != null &&
+        _channelJoined &&
+        client.realtime.isConnected;
+    if (!forceResubscribe && uid == _userId && isHealthy) return;
 
+    _resubscribeTimer?.cancel();
     final old = _channel;
     _channel = null;
+    _channelJoined = false;
     if (old != null) {
-      client.removeChannel(old);
+      try {
+        client.removeChannel(old);
+      } catch (_) {}
     }
     _userId = uid;
     if (uid == null) {
@@ -240,8 +278,19 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       return;
     }
 
+    // Explicitly pass the active user JWT before subscribing to a private channel.
+    final seq = ++_syncSeq;
+    final accessToken = session?.accessToken;
+    if (accessToken != null && accessToken.isNotEmpty) {
+      try {
+        await client.realtime.setAuth(accessToken);
+      } catch (_) {}
+    }
+    // Abort if disposed, signed out, or superseded by a newer _syncChannel call.
+    if (!mounted || seq != _syncSeq || _userId != uid) return;
+
     final ctrl = CallController.instance;
-    _channel = client
+    final channel = client
         .channel(
           CallService.signalChannelName(uid),
           opts: const RealtimeChannelConfig(private: true),
@@ -287,8 +336,26 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           event: 'answered_elsewhere',
           callback: (raw) =>
               _handleEndSignal(CallService.unwrapBroadcastPayload(raw)),
-        )
-        .subscribe();
+        );
+
+    _channel = channel;
+    channel.subscribe((status, error) {
+      if (_channel != channel) return;
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        _channelJoined = true;
+      } else if (status == RealtimeSubscribeStatus.channelError ||
+          status == RealtimeSubscribeStatus.timedOut ||
+          status == RealtimeSubscribeStatus.closed) {
+        _channelJoined = false;
+        debugPrint('[IncomingCallListener] channel $status: $error');
+        _resubscribeTimer?.cancel();
+        _resubscribeTimer = Timer(const Duration(seconds: 3), () {
+          if (mounted && _userId == uid) {
+            _syncChannel(forceResubscribe: true);
+          }
+        });
+      }
+    });
   }
 
   Future<void> _handleIncomingRing(Map<String, dynamic> payload) async {
@@ -335,10 +402,8 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (name.isEmpty) name = 'Friend';
     if (avatar != null && avatar.isEmpty) avatar = null;
 
-    unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
-
     if (CallService.isAndroid && !_appResumed) {
-      await CallService.showCallKitIncoming(
+      final shown = await CallService.showCallKitIncoming(
         callId: dedupeKey,
         roomName: roomName,
         callerId: callerId,
@@ -346,10 +411,20 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         callerAvatar: avatar,
         expiresAtMs: expiresAt,
       );
+      if (!shown) {
+        // Release dedupe key so a subsequent retry can still ring.
+        _handledCallIds.remove(dedupeKey);
+        return;
+      }
+      unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
       return;
     }
 
-    if (!mounted) return;
+    if (!mounted) {
+      _handledCallIds.remove(dedupeKey);
+      return;
+    }
+    unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
     setState(() {
       _incomingCallId = dedupeKey;
       _incomingRoomName = roomName;
@@ -389,14 +464,14 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _stopRingingUi();
   }
 
-  void _stopRingingUi() {
+  void _stopRingingUi({bool dismissCallKit = true}) {
     _ringTimer?.cancel();
     _ringTimer = null;
     _autoTimeoutTimer?.cancel();
     _autoTimeoutTimer = null;
     final oldId = _incomingCallId;
-    if (oldId != null) {
-      CallService.dismissCallKit(oldId);
+    if (dismissCallKit && oldId != null) {
+      CallService.dismissCallKit(oldId, suppressDeclineEvent: true);
     }
     if (mounted && _incomingRoomName != null) {
       setState(() {
@@ -460,6 +535,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _callkitSub?.cancel();
     _ringTimer?.cancel();
     _autoTimeoutTimer?.cancel();
+    _resubscribeTimer?.cancel();
     PushTokenService.setForegroundCallHandler(null);
     final old = _channel;
     _channel = null;

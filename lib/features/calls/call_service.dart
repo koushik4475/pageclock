@@ -97,6 +97,24 @@ class CallService {
     );
   }
 
+  static Future<void> retryRing({
+    required String peerId,
+    required String roomName,
+  }) async {
+    try {
+      await _client.functions
+          .invoke(
+            'call-token',
+            body: {
+              'action': 'retry_ring',
+              'peerId': peerId,
+              'roomName': roomName,
+            },
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
   static Future<void> sendRingingAck({
     required String peerId,
     required String roomName,
@@ -151,7 +169,7 @@ class CallService {
     }
   }
 
-  static Future<void> showCallKitIncoming({
+  static Future<bool> showCallKitIncoming({
     required String callId,
     required String roomName,
     required String callerId,
@@ -159,9 +177,9 @@ class CallService {
     String? callerAvatar,
     required int expiresAtMs,
   }) async {
-    if (!isAndroid) return;
+    if (!isAndroid) return false;
     final remainingMs = expiresAtMs - DateTime.now().millisecondsSinceEpoch;
-    if (remainingMs <= 1500) return;
+    if (remainingMs <= 1500) return false;
 
     final safeName = callerName.trim().isEmpty ? 'Friend' : callerName.trim();
     final trimmedAvatar = callerAvatar?.trim();
@@ -170,50 +188,76 @@ class CallService {
             ? trimmedAvatar
             : null;
 
-    await FlutterCallkitIncoming.showCallkitIncoming(
-      CallKitParams(
-        id: callId,
-        nameCaller: safeName,
-        appName: 'PageClock',
-        avatar: safeAvatar,
-        handle: 'PageClock Audio',
-        type: 0, // 0 = audio call
-        duration: remainingMs.clamp(5000, 35000),
-        missedCallNotification: const NotificationParams(
-          showNotification: true,
-          isShowCallback: false,
-          subtitle: 'Missed audio call',
+    try {
+      await FlutterCallkitIncoming.showCallkitIncoming(
+        CallKitParams(
+          id: callId,
+          nameCaller: safeName,
+          appName: 'PageClock',
+          avatar: safeAvatar,
+          handle: 'PageClock Audio',
+          type: 0, // 0 = audio call
+          duration: remainingMs.clamp(5000, 35000),
+          missedCallNotification: const NotificationParams(
+            showNotification: true,
+            isShowCallback: false,
+            subtitle: 'Missed audio call',
+          ),
+          extra: <String, dynamic>{
+            'callId': callId,
+            'roomName': roomName,
+            'callerId': callerId,
+            'callerName': safeName,
+            'callerAvatar': safeAvatar ?? '',
+            'expiresAt': expiresAtMs,
+          },
+          android: const AndroidParams(
+            isCustomNotification: false,
+            isShowLogo: false,
+            isShowCallID: true, // Displays "PageClock Audio" on lock screen.
+            isShowFullLockedScreen: true,
+            // CRITICAL (flutter_callkit_incoming 3.1.6 Issue #873):
+            // Must be FALSE so CallkitNotificationManager posts CallStyle +
+            // setFullScreenIntent + ringtone + vibration + ACTIVE_CALLS entry.
+            isFullScreen: false,
+            isImportant: true,
+            ringtonePath: 'calm',
+            backgroundColor: '#0C1017',
+            actionColor: '#22C55E',
+            textColor: '#FFFFFF',
+            textAccept: 'Accept',
+            textDecline: 'Decline',
+            incomingCallNotificationChannelName: 'Incoming audio calls',
+            missedCallNotificationChannelName: 'Missed calls',
+          ),
         ),
-        extra: <String, dynamic>{
-          'callId': callId,
-          'roomName': roomName,
-          'callerId': callerId,
-          'callerName': safeName,
-          'callerAvatar': safeAvatar ?? '',
-          'expiresAt': expiresAtMs,
-        },
-        android: const AndroidParams(
-          isCustomNotification: false,
-          isShowLogo: false,
-          isShowCallID: true, // Displays "PageClock Audio" on lock screen.
-          isShowFullLockedScreen: true,
-          isFullScreen: true,
-          isImportant: true,
-          ringtonePath: 'calm',
-          backgroundColor: '#0C1017',
-          actionColor: '#22C55E',
-          textColor: '#FFFFFF',
-          textAccept: 'Accept',
-          textDecline: 'Decline',
-          incomingCallNotificationChannelName: 'Incoming audio calls',
-          missedCallNotificationChannelName: 'Missed calls',
-        ),
-      ),
-    );
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[CallService] showCallKitIncoming failed: $e');
+      return false;
+    }
   }
 
-  static Future<void> dismissCallKit(String? callId) async {
+  static final Set<String> _suppressedDeclineIds = {};
+
+  static void suppressNextDecline(String? callId) {
+    if (callId == null || callId.isEmpty) return;
+    _suppressedDeclineIds.add(callId);
+    if (_suppressedDeclineIds.length > 50) {
+      _suppressedDeclineIds.remove(_suppressedDeclineIds.first);
+    }
+  }
+
+  static bool consumeSuppressedDecline(String callId) {
+    return _suppressedDeclineIds.remove(callId);
+  }
+
+  static Future<void> dismissCallKit(String? callId, {bool suppressDeclineEvent = true}) async {
     if (!isAndroid) return;
+    if (suppressDeclineEvent) {
+      suppressNextDecline(callId);
+    }
     try {
       if (callId != null && callId.isNotEmpty) {
         await FlutterCallkitIncoming.endCall(callId);

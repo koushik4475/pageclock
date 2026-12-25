@@ -1,5 +1,5 @@
 // Hardened ephemeral LiveKit 1:1 audio call signaling, HMAC invite verification,
-// short-lived JWT issuer & data-only high-priority FCM wake-up for PageClock.
+// short-lived JWT issuer, retry_ring relay & data-only high-priority FCM wake-up.
 // ZERO call rows are stored in the database.
 //
 // Required Supabase secrets:
@@ -199,7 +199,10 @@ async function getGoogleAccessToken(sa: {
     }),
     signal: AbortSignal.timeout(5000),
   });
-  if (!res.ok) throw new Error(`OAuth token failed: ${res.status}`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`OAuth token failed: ${res.status} ${errText.slice(0, 200)}`);
+  }
   const data = await res.json();
   const token = String(data.access_token);
   cachedOAuth = { token, expiresAt: Date.now() + 50 * 60 * 1000 };
@@ -213,10 +216,10 @@ async function relayPrivateBroadcast(opts: {
   targetUserId: string;
   event: string;
   payload: Record<string, unknown>;
-}) {
+}): Promise<boolean> {
   try {
     const endpoint = `${opts.supabaseUrl}/realtime/v1/api/broadcast`;
-    await fetch(endpoint, {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: {
         apikey: opts.serviceKey,
@@ -235,9 +238,24 @@ async function relayPrivateBroadcast(opts: {
       }),
       signal: AbortSignal.timeout(4000),
     });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error(
+        `broadcast relay failed (${opts.event} -> ${opts.targetUserId}): HTTP ${res.status} ${errText.slice(0, 300)}`,
+      );
+      return false;
+    }
+    return true;
   } catch (err) {
-    console.warn("broadcast relay failed:", err);
+    console.error(`broadcast relay threw (${opts.event}):`, err);
+    return false;
   }
+}
+
+interface PushResult {
+  tokens: number;
+  sent: number;
+  failed: number;
 }
 
 // Data-only high-priority FCM push so Android ALWAYS invokes firebaseBackgroundMessageHandler
@@ -246,25 +264,32 @@ async function sendDataOnlyCallPush(
   admin: ReturnType<typeof createClient>,
   recipientId: string,
   data: Record<string, string>,
-) {
+): Promise<PushResult> {
   const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
   if (!saRaw) {
-    console.warn("FCM_SERVICE_ACCOUNT_JSON secret missing — skipping call wake-up push");
-    return;
+    console.error("FCM_SERVICE_ACCOUNT_JSON secret missing — skipping call wake-up push");
+    return { tokens: 0, sent: 0, failed: 0 };
   }
   try {
     const sa = JSON.parse(saRaw);
-    const { data: tokenRows } = await admin
+    const { data: tokenRows, error: tokenErr } = await admin
       .from("user_push_tokens")
       .select("token")
       .eq("user_id", recipientId)
       .limit(20);
-    if (!tokenRows || tokenRows.length === 0) return;
+    if (tokenErr) {
+      console.error(`user_push_tokens query failed for ${recipientId}:`, tokenErr);
+      return { tokens: 0, sent: 0, failed: 0 };
+    }
+    if (!tokenRows || tokenRows.length === 0) {
+      console.warn(`No FCM tokens found for recipient ${recipientId} (type=${data.type})`);
+      return { tokens: 0, sent: 0, failed: 0 };
+    }
 
     const accessToken = await getGoogleAccessToken(sa);
     const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
 
-    await Promise.allSettled(
+    const outcomes = await Promise.allSettled(
       tokenRows.map(async (row) => {
         const message = {
           token: row.token,
@@ -285,6 +310,9 @@ async function sendDataOnlyCallPush(
         });
         if (!res.ok) {
           const text = await res.text().catch(() => "");
+          console.error(
+            `FCM send failed (type=${data.type}, uid=${recipientId}): HTTP ${res.status} ${text.slice(0, 300)}`,
+          );
           const shouldDelete =
             res.status === 404 ||
             res.status === 410 ||
@@ -297,11 +325,22 @@ async function sendDataOnlyCallPush(
               .eq("user_id", recipientId)
               .eq("token", row.token);
           }
+          return false;
         }
+        return true;
       }),
     );
+
+    let sent = 0;
+    let failed = 0;
+    for (const o of outcomes) {
+      if (o.status === "fulfilled" && o.value) sent++;
+      else failed++;
+    }
+    return { tokens: tokenRows.length, sent, failed };
   } catch (err) {
-    console.warn("data-only call push failed:", err);
+    console.error("data-only call push failed:", err);
+    return { tokens: 0, sent: 0, failed: 1 };
   }
 }
 
@@ -406,7 +445,7 @@ Deno.serve(async (req) => {
         expiresAt,
       };
 
-      await Promise.allSettled([
+      const [broadcastOk, pushResult] = await Promise.all([
         relayPrivateBroadcast({
           supabaseUrl,
           serviceKey,
@@ -425,7 +464,67 @@ Deno.serve(async (req) => {
         }),
       ]);
 
-      return json({ callId, roomName, expiresAt, url: livekitUrl, token });
+      return json({
+        callId,
+        roomName,
+        expiresAt,
+        url: livekitUrl,
+        token,
+        broadcastOk,
+        fcmTokens: pushResult.tokens,
+        fcmSent: pushResult.sent,
+        fcmFailed: pushResult.failed,
+      });
+    }
+
+    if (action === "retry_ring") {
+      const peerId = String(body?.peerId ?? "").trim();
+      const roomName = String(body?.roomName ?? "").trim();
+      if (!peerId || !roomName || peerId === user.id) {
+        return json({ error: "Invalid retry_ring request" }, 400);
+      }
+      if (!(await areAcceptedFriends(admin, user.id, peerId))) {
+        return json({ error: "Forbidden" }, 403);
+      }
+      const verified = await verifyInviteRoom({
+        secret: signingSecret,
+        roomName,
+        uidA: user.id,
+        uidB: peerId,
+        checkExpiry: true,
+      });
+      if (!verified.ok) {
+        return json(
+          { error: verified.expired ? "This call has expired." : "Invalid call invite." },
+          verified.expired ? 410 : 403,
+        );
+      }
+
+      const { data: profile } = await admin
+        .from("friend_profiles")
+        .select("display_name, avatar_url")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      const displayName = String(
+        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      );
+      const avatarUrl = String(profile?.avatar_url ?? "");
+
+      const broadcastOk = await relayPrivateBroadcast({
+        supabaseUrl,
+        serviceKey,
+        targetUserId: peerId,
+        event: "ring",
+        payload: {
+          callId: verified.callId,
+          roomName,
+          callerId: user.id,
+          callerName: displayName,
+          callerAvatar: avatarUrl,
+          expiresAt: verified.expiresAt,
+        },
+      });
+      return json({ ok: broadcastOk, broadcastOk });
     }
 
     if (action === "join") {
@@ -528,14 +627,14 @@ Deno.serve(async (req) => {
       }
 
       if (action === "ringing") {
-        await relayPrivateBroadcast({
+        const broadcastOk = await relayPrivateBroadcast({
           supabaseUrl,
           serviceKey,
           targetUserId: peerId,
           event: "ringing",
           payload: { callId: verified.callId, roomName },
         });
-        return json({ ok: true });
+        return json({ ok: broadcastOk });
       }
 
       const event = action === "busy" ? "busy" : "end";

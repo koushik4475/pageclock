@@ -40,6 +40,8 @@ class CallController extends ChangeNotifier {
   Timer? _durationTimer;
   Timer? _ringTimeout;
   Timer? _ringbackTimer;
+  Timer? _ringRetryTimer;
+  bool _ringAckReceived = false;
 
   bool _openingGuard = false;
   bool _togglingMute = false;
@@ -202,6 +204,7 @@ class CallController extends ChangeNotifier {
           showFsiTip = true;
         }
       }
+      if (_disposing) return;
       notifyListeners();
 
       final hasMic = await _ensurePermissions();
@@ -243,7 +246,9 @@ class CallController extends ChangeNotifier {
 
       if (!isIncoming) {
         phase = CallPhase.calling;
+        _ringAckReceived = false;
         _startRingback();
+        _startRingRetry(targetPeerId, payload.roomName);
         _ringTimeout?.cancel();
         _ringTimeout = Timer(const Duration(seconds: 35), () {
           if (!isConnected && !_disposing) {
@@ -339,7 +344,7 @@ class CallController extends ChangeNotifier {
         ..on<RoomReconnectedEvent>((_) {
           if (!_disposing) {
             localQuality = ConnectionQuality.unknown;
-            phase = elapsedSeconds > 0 || _room!.remoteParticipants.isNotEmpty
+            phase = elapsedSeconds > 0 || room.remoteParticipants.isNotEmpty
                 ? CallPhase.connected
                 : CallPhase.ringing;
             notifyListeners();
@@ -436,6 +441,8 @@ class CallController extends ChangeNotifier {
   void onRingingAck(String? incomingRoom) {
     if (_disposing || isConnected) return;
     if (incomingRoom != null && incomingRoom != roomName) return;
+    _ringAckReceived = true;
+    _stopRingRetry();
     if (phase == CallPhase.calling || phase == CallPhase.starting) {
       phase = CallPhase.ringing;
       notifyListeners();
@@ -445,6 +452,8 @@ class CallController extends ChangeNotifier {
   void onPeerAccepted(String? incomingRoom) {
     if (_disposing || isConnected) return;
     if (incomingRoom != null && incomingRoom != roomName) return;
+    _ringAckReceived = true;
+    _stopRingRetry();
     _stopRingback();
     phase = CallPhase.connecting;
     notifyListeners();
@@ -498,6 +507,7 @@ class CallController extends ChangeNotifier {
   void _handlePeerJoined() {
     if (_disposing || phase == CallPhase.connected) return;
     _ringTimeout?.cancel();
+    _stopRingRetry();
     _stopRingback();
     phase = CallPhase.connected;
     notifyListeners();
@@ -506,6 +516,34 @@ class CallController extends ChangeNotifier {
       elapsedSeconds++;
       notifyListeners();
     });
+  }
+
+  // Re-send ephemeral `ring` Broadcast every 2.5s until callee ACKs ringing.
+  // If the callee manually opens PageClock mid-call, they pop the incoming call
+  // within <= 2.5s with ZERO database call history!
+  void _startRingRetry(String targetPeerId, String activeRoomName) {
+    _ringRetryTimer?.cancel();
+    _ringRetryTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      if (_disposing || isConnected || _ringAckReceived) {
+        _stopRingRetry();
+        return;
+      }
+      if (roomName != activeRoomName) {
+        _stopRingRetry();
+        return;
+      }
+      unawaited(
+        CallService.retryRing(
+          peerId: targetPeerId,
+          roomName: activeRoomName,
+        ),
+      );
+    });
+  }
+
+  void _stopRingRetry() {
+    _ringRetryTimer?.cancel();
+    _ringRetryTimer = null;
   }
 
   void _startRingback() {
@@ -667,7 +705,9 @@ class CallController extends ChangeNotifier {
     _openingGuard = false;
     _ringTimeout?.cancel();
     _ringTimeout = null;
+    _stopRingRetry();
     _stopRingback();
+    _ringAckReceived = false;
     _durationTimer?.cancel();
     _durationTimer = null;
 
