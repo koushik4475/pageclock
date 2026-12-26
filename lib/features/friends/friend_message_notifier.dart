@@ -61,7 +61,30 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasResumed = _appResumed;
     _appResumed = state == AppLifecycleState.resumed;
+    if (_appResumed && !wasResumed && _userId != null) {
+      unawaited(_markAllDelivered());
+    }
+  }
+
+  Future<void> _markAllDelivered() async {
+    try {
+      await Supabase.instance.client.rpc('friend_chat_mark_delivered_all');
+    } catch (_) {
+      // Safe no-op before migration 0020 is applied.
+    }
+  }
+
+  Future<void> _markDelivered(String messageId) async {
+    try {
+      await Supabase.instance.client.rpc(
+        'friend_chat_mark_delivered',
+        params: {'p_message_ids': [messageId]},
+      );
+    } catch (_) {
+      // Safe no-op before migration 0020 is applied.
+    }
   }
 
   @override
@@ -123,6 +146,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     }
 
     _safeUnreadNotifier()?.refreshFromServer();
+    unawaited(_markAllDelivered());
 
     PushTokenService.initializeAndSync(
       notificationsEnabled: _notificationsEnabled(),
@@ -140,6 +164,23 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
             value: uid,
           ),
           callback: (payload) => _onIncoming(payload.newRecord),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'friend_chat_messages',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'recipient',
+            value: uid,
+          ),
+          callback: (payload) {
+            final newRec = payload.newRecord;
+            final oldRec = payload.oldRecord;
+            if (newRec['deleted_at'] != null && oldRec['deleted_at'] == null) {
+              _safeUnreadNotifier()?.refreshFromServer();
+            }
+          },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
@@ -245,6 +286,8 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (_seenIds.length > _maxSeenEntries) {
       _seenIds.remove(_seenIds.first);
     }
+    // Immediately ACK delivered_at (double tick ✓✓) for the sender.
+    unawaited(_markDelivered(id));
     // Always update unread count badge even if alerts are muted or app is paused.
     _safeUnreadNotifier()?.incrementFrom(sender);
     if (_activeFriendId() == sender) return;

@@ -136,6 +136,10 @@ Deno.serve(async (req) => {
 
     const record = body?.record ?? body;
     const isFriendRequest = table === "friend_links";
+    const isChatUnsend = !isFriendRequest &&
+      eventType === "UPDATE" &&
+      record?.deleted_at != null &&
+      body?.old_record?.deleted_at == null;
 
     let sender: string | undefined;
     let recipient: string | undefined;
@@ -156,6 +160,9 @@ Deno.serve(async (req) => {
       if (sender && userA && userB && (sender === userA || sender === userB)) {
         recipient = userA === sender ? userB : userA;
       }
+    } else if (isChatUnsend) {
+      sender = record?.sender;
+      recipient = record?.recipient;
     } else {
       if (eventType && eventType !== "INSERT") {
         return Response.json({ skipped: true, reason: "non-insert chat event" });
@@ -220,12 +227,52 @@ Deno.serve(async (req) => {
     const channelId = isFriendRequest
       ? "pageclock_friend_requests_v1"
       : "pageclock_friend_messages_v2";
-    const dataPayload = isFriendRequest ? { type: "friend_request" } : undefined;
+    const messageId = typeof record?.id === "string" ? record.id : "";
+    const threadId = typeof record?.thread_id === "string" ? record.thread_id : "";
+
+    const dataPayload: Record<string, string> = isFriendRequest
+      ? { type: "friend_request", sender_id: sender }
+      : isChatUnsend
+      ? {
+        type: "chat_unsend",
+        sender_id: sender,
+        ...(messageId ? { message_id: messageId } : {}),
+        ...(threadId ? { thread_id: threadId } : {}),
+      }
+      : {
+        type: "chat_message",
+        sender_id: sender,
+        ...(messageId ? { message_id: messageId } : {}),
+        ...(threadId ? { thread_id: threadId } : {}),
+      };
 
     let sent = 0;
     const staleTokens: string[] = [];
     const results = await Promise.allSettled(
       tokens.map(async (token) => {
+        const fcmMessage = isChatUnsend
+          ? {
+            token,
+            data: dataPayload,
+            android: { priority: "HIGH", ttl: "60s" },
+          }
+          : {
+            token,
+            notification: {
+              title: notificationTitle,
+              body: notificationBody,
+            },
+            data: dataPayload,
+            android: {
+              priority: "HIGH",
+              notification: {
+                channel_id: channelId,
+                visibility: "PRIVATE",
+                sound: "calm",
+                tag: isFriendRequest ? `req_${sender}` : `chat_${sender}`,
+              },
+            },
+          };
         const fcmRes = await fetch(fcmUrl, {
           method: "POST",
           headers: {
@@ -233,24 +280,7 @@ Deno.serve(async (req) => {
             "Content-Type": "application/json",
           },
           signal: AbortSignal.timeout(5000),
-          body: JSON.stringify({
-            message: {
-              token,
-              notification: {
-                title: notificationTitle,
-                body: notificationBody,
-              },
-              ...(dataPayload ? { data: dataPayload } : {}),
-              android: {
-                priority: "HIGH",
-                notification: {
-                  channel_id: channelId,
-                  visibility: "PRIVATE",
-                  sound: "calm",
-                },
-              },
-            },
-          }),
+          body: JSON.stringify({ message: fcmMessage }),
         });
         if (fcmRes.ok) {
           return { token, outcome: "sent" as const };

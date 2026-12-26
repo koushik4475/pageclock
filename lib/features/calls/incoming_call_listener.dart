@@ -501,8 +501,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   void _handleEndSignal(Map<String, dynamic> payload) {
     final roomName = payload['roomName'] as String?;
     final callId = payload['callId'] as String?;
+    final reason = payload['reason'] as String?;
     if (callId != null && callId.isNotEmpty) {
-      CallService.dismissCallKit(callId);
+      CallService.dismissCallKit(callId, suppressDeclineEvent: true);
+    }
+    if (CallController.instance.hasActiveCall &&
+        (roomName == null ||
+            roomName.isEmpty ||
+            roomName == CallController.instance.roomName)) {
+      CallController.instance.onPeerEnded(roomName, reason);
     }
     if (_incomingRoomName == null) return;
     if (roomName != null &&

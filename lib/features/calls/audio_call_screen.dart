@@ -54,9 +54,11 @@ class AudioCallScreen extends StatelessWidget {
           child: AnimatedBuilder(
             animation: ctrl,
             builder: (context, _) {
-              final accent = ctrl.isConnected
-                  ? CallTheme.emerald
-                  : CallTheme.accent;
+              final accent = ctrl.phase == CallPhase.reconnecting
+                  ? const Color(0xFFF59E0B)
+                  : ctrl.isConnected
+                      ? CallTheme.emerald
+                      : CallTheme.accent;
               final quality = ctrl.worstQuality;
               final showSignalWarning =
                   quality == ConnectionQuality.poor ||

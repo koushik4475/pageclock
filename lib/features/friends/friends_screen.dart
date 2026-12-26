@@ -2362,10 +2362,16 @@ class _FriendChatScreenState extends State<FriendChatScreen>
   bool sending=false;
   bool _initialLoading = true;
   bool _isResumed = true;
+  bool _canSeeReadReceipts = true;
+  bool _extendedSelectOk = true;
   String? _loadError;
   String? pendingBody, pendingId;
+  String? _editingMessageId;
+  String? _editingOriginalBody;
   FriendUnreadNotifier? _unreadNotifier;
   final Set<String> _seenPeerMsgIds = {};
+  final Set<String> _hiddenIds = {};
+  final List<Map<String, dynamic>> _optimisticMessages = [];
   List<Map<String, dynamic>> _cachedMessages = [];
   Stream<List<Map<String,dynamic>>>? messagesStream;
   @override void initState() {
@@ -2445,25 +2451,77 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     if (me == null) return;
     final threadId = friendThreadId(me, widget.friendId);
     _fetchMessages(me, threadId);
+    _fetchHiddenAndPrivacy(me);
     messagesStream = Supabase.instance.client.from('friend_chat_messages')
         .stream(primaryKey:['id']).eq('thread_id', threadId)
         .order('created_at',ascending:false).limit(200);
   }
 
-  Future<void> _fetchMessages(String me, String threadId) async {
+  Future<void> _fetchHiddenAndPrivacy(String me) async {
     try {
       final rows = await Supabase.instance.client
-          .from('friend_chat_messages')
-          .select('id,sender,recipient,body,created_at,thread_id')
-          .eq('thread_id', threadId)
-          .order('created_at', ascending: false)
-          .limit(200);
+          .from('friend_chat_hidden')
+          .select('message_id')
+          .eq('user_id', me);
+      if (!mounted) return;
+      final ids = (rows as List)
+          .map((e) => (e as Map)['message_id']?.toString())
+          .whereType<String>()
+          .toSet();
+      if (ids.isNotEmpty || _hiddenIds.isNotEmpty) {
+        setState(() {
+          _hiddenIds
+            ..clear()
+            ..addAll(ids);
+        });
+      }
+    } catch (_) {
+      // Migration 0020 may not be applied yet.
+    }
+    try {
+      final canSee = await Supabase.instance.client.rpc(
+        'friend_can_see_read_receipts',
+        params: {'other': widget.friendId},
+      );
+      if (mounted && canSee is bool && canSee != _canSeeReadReceipts) {
+        setState(() => _canSeeReadReceipts = canSee);
+      }
+    } catch (_) {
+      // Default remains true before migration 0020.
+    }
+  }
+
+  Future<void> _fetchMessages(String me, String threadId) async {
+    try {
+      final selectCols = _extendedSelectOk
+          ? 'id,sender,recipient,body,created_at,thread_id,delivered_at,read_at,edited_at,deleted_at'
+          : 'id,sender,recipient,body,created_at,thread_id';
+      dynamic rows;
+      try {
+        rows = await Supabase.instance.client
+            .from('friend_chat_messages')
+            .select(selectCols)
+            .eq('thread_id', threadId)
+            .order('created_at', ascending: false)
+            .limit(200);
+      } catch (_) {
+        if (!_extendedSelectOk) rethrow;
+        _extendedSelectOk = false;
+        rows = await Supabase.instance.client
+            .from('friend_chat_messages')
+            .select('id,sender,recipient,body,created_at,thread_id')
+            .eq('thread_id', threadId)
+            .order('created_at', ascending: false)
+            .limit(200);
+      }
       if (!mounted || Supabase.instance.client.auth.currentUser?.id != me) return;
       final list = (rows as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
+      final serverIds = list.map((e) => e['id']?.toString()).whereType<String>().toSet();
       setState(() {
         _cachedMessages = list;
+        _optimisticMessages.removeWhere((o) => serverIds.contains(o['id']?.toString()));
         _initialLoading = false;
         _loadError = null;
       });
@@ -2495,7 +2553,434 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     return TimeOfDay.fromDateTime(dt.toLocal()).format(context);
   }
 
+  String _formatFullTimestamp(String? raw) {
+    final dt = DateTime.tryParse(raw ?? '')?.toLocal();
+    if (dt == null) return '—';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final time = TimeOfDay.fromDateTime(dt).format(context);
+    return '${months[dt.month - 1]} ${dt.day}, ${dt.year} · $time';
+  }
+
+  String _dateLabel(DateTime local) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(local.year, local.month, local.day);
+    if (day == today) return 'Today';
+    if (day == DateTime(today.year, today.month, today.day - 1)) {
+      return 'Yesterday';
+    }
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[day.month - 1]} ${day.day}, ${day.year}';
+  }
+
+  bool _canEdit(Map<String, dynamic> m) {
+    if (m['deleted_at'] != null || m['_local_status'] != null) return false;
+    final created = DateTime.tryParse(m['created_at']?.toString() ?? '');
+    if (created == null) return false;
+    return DateTime.now().toUtc().difference(created.toUtc()) <=
+        const Duration(minutes: 15);
+  }
+
+  bool _canUnsend(Map<String, dynamic> m) {
+    if (m['deleted_at'] != null || m['_local_status'] != null) return false;
+    final created = DateTime.tryParse(m['created_at']?.toString() ?? '');
+    if (created == null) return false;
+    return DateTime.now().toUtc().difference(created.toUtc()) <=
+        const Duration(hours: 60);
+  }
+
+  void _startEdit(Map<String, dynamic> m) {
+    final id = m['id']?.toString();
+    final body = m['body']?.toString() ?? '';
+    if (id == null || id.isEmpty) return;
+    setState(() {
+      _editingMessageId = id;
+      _editingOriginalBody = body;
+      input.text = body;
+      input.selection = TextSelection.fromPosition(
+        TextPosition(offset: body.length),
+      );
+    });
+  }
+
+  void _cancelEdit() {
+    setState(() {
+      _editingMessageId = null;
+      _editingOriginalBody = null;
+      input.clear();
+    });
+  }
+
+  Future<void> _commitEdit() async {
+    final editId = _editingMessageId;
+    final newBody = input.text.trim();
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (editId == null || me == null || newBody.isEmpty || sending) return;
+    if (newBody == (_editingOriginalBody ?? '').trim()) {
+      _cancelEdit();
+      return;
+    }
+    if (newBody.length > 2000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Message is too long (maximum 2,000 characters).'),
+        ),
+      );
+      return;
+    }
+    setState(() => sending = true);
+    try {
+      await Supabase.instance.client.rpc(
+        'friend_chat_edit_message',
+        params: {'p_message_id': editId, 'p_new_body': newBody},
+      );
+      if (!mounted) return;
+      final editedIso = DateTime.now().toUtc().toIso8601String();
+      setState(() {
+        _cachedMessages = _cachedMessages.map((row) {
+          if (row['id']?.toString() == editId) {
+            return {...row, 'body': newBody, 'edited_at': editedIso};
+          }
+          return row;
+        }).toList();
+        _editingMessageId = null;
+        _editingOriginalBody = null;
+        input.clear();
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not edit message: ${_friendlyRpcError(e)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  String _friendlyRpcError(Object e) {
+    final msg = e.toString();
+    if (msg.contains('15 minutes')) return '15-minute edit window expired.';
+    if (msg.contains('60 hours')) return '60-hour unsend window expired.';
+    return 'Please try again.';
+  }
+
+  Future<void> _deleteForMe(String messageId) async {
+    setState(() => _hiddenIds.add(messageId));
+    try {
+      await Supabase.instance.client.rpc(
+        'friend_chat_delete_for_me',
+        params: {'p_message_id': messageId},
+      );
+      _unreadNotifier?.refreshFromServer();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hiddenIds.remove(messageId));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete message for you.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _unsendForEveryone(String messageId) async {
+    try {
+      await Supabase.instance.client.rpc(
+        'friend_chat_unsend_message',
+        params: {'p_message_id': messageId},
+      );
+      if (!mounted) return;
+      final delIso = DateTime.now().toUtc().toIso8601String();
+      setState(() {
+        _cachedMessages = _cachedMessages.map((row) {
+          if (row['id']?.toString() == messageId) {
+            return {...row, 'body': '', 'deleted_at': delIso};
+          }
+          return row;
+        }).toList();
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not unsend message: ${_friendlyRpcError(e)}')),
+        );
+      }
+    }
+  }
+
+  void _showMessageInfo(Map<String, dynamic> m) {
+    final colors = Theme.of(context).colorScheme;
+    final sentAt = m['created_at']?.toString();
+    final deliveredAt = m['delivered_at']?.toString();
+    final readAt = _canSeeReadReceipts ? m['read_at']?.toString() : null;
+    final editedAt = m['edited_at']?.toString();
+    final statusLabel = readAt != null
+        ? 'Seen by ${widget.name}'
+        : deliveredAt != null
+            ? 'Delivered'
+            : 'Sent';
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Message info',
+                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  m['body']?.toString() ?? '',
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.onPrimary, fontSize: 14),
+                ),
+              ),
+              const SizedBox(height: 14),
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: readAt != null
+                    ? _MiniSeenAvatar(
+                        name: widget.name,
+                        avatarUrl: widget.avatarUrl,
+                        size: 22,
+                      )
+                    : Icon(
+                        deliveredAt != null
+                            ? Icons.done_all_rounded
+                            : Icons.check_rounded,
+                        color: colors.primary,
+                      ),
+                title: Text(
+                  statusLabel,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  readAt != null
+                      ? _formatFullTimestamp(readAt)
+                      : deliveredAt != null
+                          ? _formatFullTimestamp(deliveredAt)
+                          : _formatFullTimestamp(sentAt),
+                ),
+              ),
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.check_rounded, color: colors.onSurfaceVariant),
+                title: const Text('Sent'),
+                trailing: Text(
+                  _formatFullTimestamp(sentAt),
+                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+                ),
+              ),
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.done_all_rounded, color: colors.onSurfaceVariant),
+                title: const Text('Delivered'),
+                trailing: Text(
+                  deliveredAt != null ? _formatFullTimestamp(deliveredAt) : 'Pending',
+                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+                ),
+              ),
+              if (editedAt != null)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.edit_rounded, color: colors.onSurfaceVariant),
+                  title: const Text('Edited'),
+                  trailing: Text(
+                    _formatFullTimestamp(editedAt),
+                    style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showMessageActions(Map<String, dynamic> m, bool mine) {
+    final id = m['id']?.toString() ?? '';
+    final isDeleted = m['deleted_at'] != null;
+    final localStatus = m['_local_status']?.toString();
+    if (id.isEmpty) return;
+
+    if (localStatus == 'failed') {
+      _retryFailedOptimistic(m);
+      return;
+    }
+    if (localStatus == 'sending') return;
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!isDeleted)
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy message'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Clipboard.setData(
+                    ClipboardData(text: m['body']?.toString() ?? ''),
+                  );
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Message copied'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                },
+              ),
+            if (mine && !isDeleted)
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('Message info'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showMessageInfo(m);
+                },
+              ),
+            if (mine && _canEdit(m))
+              ListTile(
+                leading: const Icon(Icons.edit_rounded),
+                title: const Text('Edit message'),
+                subtitle: const Text('Within 15 minutes of sending'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _startEdit(m);
+                },
+              ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                'Delete',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showDeleteChoices(m, mine);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showDeleteChoices(Map<String, dynamic> m, bool mine) {
+    final id = m['id']?.toString() ?? '';
+    final canUnsend = mine && _canUnsend(m);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete message?'),
+        content: Text(
+          canUnsend
+              ? 'You can delete this message just for you, or unsend it for everyone.'
+              : 'This will remove the message from your view only.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _deleteForMe(id);
+            },
+            child: const Text('Delete for me'),
+          ),
+          if (canUnsend)
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _unsendForEveryone(id);
+              },
+              child: const Text('Unsend for everyone'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _retryFailedOptimistic(Map<String, dynamic> m) async {
+    final id = m['id']?.toString() ?? const Uuid().v4();
+    final body = m['body']?.toString() ?? '';
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (me == null || body.isEmpty) return;
+    setState(() {
+      _optimisticMessages.removeWhere((o) => o['id'] == id);
+      _optimisticMessages.add({
+        ...m,
+        'id': id,
+        '_local_status': 'sending',
+      });
+    });
+    try {
+      await Supabase.instance.client.from('friend_chat_messages').upsert(
+        {'id': id, 'sender': me, 'recipient': widget.friendId, 'body': body},
+        onConflict: 'id',
+        ignoreDuplicates: true,
+      );
+      if (!mounted) return;
+      _fetchMessages(me, friendThreadId(me, widget.friendId));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        for (var i = 0; i < _optimisticMessages.length; i++) {
+          if (_optimisticMessages[i]['id'] == id) {
+            _optimisticMessages[i] = {
+              ..._optimisticMessages[i],
+              '_local_status': 'failed',
+            };
+          }
+        }
+      });
+    }
+  }
+
   Future<void> send() async {
+    if (_editingMessageId != null) {
+      await _commitEdit();
+      return;
+    }
     final body=input.text.trim();
     final me=Supabase.instance.client.auth.currentUser?.id;
     if (body.isEmpty || me == null || sending) return;
@@ -2507,22 +2992,52 @@ class _FriendChatScreenState extends State<FriendChatScreen>
       );
       return;
     }
-    setState(()=>sending=true);
+    final msgId = (pendingBody == body && pendingId != null)
+        ? pendingId!
+        : const Uuid().v4();
+    pendingBody = body;
+    pendingId = msgId;
+    final optimistic = <String, dynamic>{
+      'id': msgId,
+      'sender': me,
+      'recipient': widget.friendId,
+      'body': body,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      '_local_status': 'sending',
+    };
+    setState(() {
+      sending = true;
+      input.clear();
+      _optimisticMessages.removeWhere((o) => o['id'] == msgId);
+      _optimisticMessages.add(optimistic);
+    });
     try {
-      if (pendingBody != body || pendingId == null) {
-        pendingBody = body;
-        pendingId = const Uuid().v4();
-      }
       await Supabase.instance.client.from('friend_chat_messages').upsert(
-        {'id':pendingId,'sender':me,'recipient':widget.friendId,'body':body},
-        onConflict:'id',ignoreDuplicates:true);
+        {'id': msgId, 'sender': me, 'recipient': widget.friendId, 'body': body},
+        onConflict: 'id',
+        ignoreDuplicates: true,
+      );
       if (!mounted) return;
-      if (input.text.trim() == body) input.clear();
       pendingBody = pendingId = null;
       _fetchMessages(me, friendThreadId(me, widget.friendId));
     } catch (_) {
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Message could not be sent.')));
-    } finally {if(mounted)setState(()=>sending=false);}
+      if (!mounted) return;
+      setState(() {
+        for (var i = 0; i < _optimisticMessages.length; i++) {
+          if (_optimisticMessages[i]['id'] == msgId) {
+            _optimisticMessages[i] = {
+              ..._optimisticMessages[i],
+              '_local_status': 'failed',
+            };
+          }
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Message could not be sent. Tap to retry.')),
+      );
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
   }
   @override Widget build(BuildContext context) {
     final me=Supabase.instance.client.auth.currentUser?.id;
@@ -2686,18 +3201,27 @@ class _FriendChatScreenState extends State<FriendChatScreen>
               : StreamBuilder<List<Map<String, dynamic>>>(
                   stream: messagesStream,
                   builder: (context, snapshot) {
-                    // Merge REST snapshot + Realtime stream so messages load immediately
-                    // even when Realtime disconnects or wakes from background.
+                    // Merge REST snapshot + Realtime stream + optimistic outbox so
+                    // updates/deletes reflect immediately while pending bubbles show clock icons.
                     final byId = <String, Map<String, dynamic>>{};
                     for (final m in _cachedMessages) {
                       final id = m['id']?.toString();
-                      if (id != null) byId[id] = m;
+                      if (id != null && !_hiddenIds.contains(id)) byId[id] = m;
                     }
                     if (snapshot.hasData) {
                       _markReadForMessages(snapshot.data!);
                       for (final m in snapshot.data!) {
                         final id = m['id']?.toString();
-                        if (id != null) byId[id] = m;
+                        if (id != null && !_hiddenIds.contains(id)) {
+                          // Stream wins over cached row so edits/unsends/receipts update live.
+                          byId[id] = m;
+                        }
+                      }
+                    }
+                    for (final opt in _optimisticMessages) {
+                      final id = opt['id']?.toString();
+                      if (id != null && !byId.containsKey(id) && !_hiddenIds.contains(id)) {
+                        byId[id] = opt;
                       }
                     }
                     int msgEpoch(Map<String, dynamic> m) =>
@@ -2716,6 +3240,21 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                         return (b['id']?.toString() ?? '')
                             .compareTo(a['id']?.toString() ?? '');
                       });
+
+                    // Instagram-style mini seen avatar dot appears ONLY on the newest
+                    // outgoing non-deleted message read by the peer (no blue ticks!).
+                    String? latestSeenOutgoingId;
+                    if (_canSeeReadReceipts) {
+                      for (final m in messages) {
+                        if (m['sender'] == me &&
+                            m['deleted_at'] == null &&
+                            m['_local_status'] == null &&
+                            m['read_at'] != null) {
+                          latestSeenOutgoingId = m['id']?.toString();
+                          break;
+                        }
+                      }
+                    }
 
                     if (messages.isEmpty &&
                         _initialLoading &&
@@ -2805,51 +3344,230 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                           itemCount: messages.length,
                           itemBuilder: (context, i) {
                             final m = messages[i], mine = m['sender'] == me;
+                            final msgId = m['id']?.toString() ?? '';
+                            final isDeleted = m['deleted_at'] != null;
+                            final isEdited = !isDeleted && m['edited_at'] != null;
+                            final localStatus = m['_local_status']?.toString();
+                            final isDelivered = m['delivered_at'] != null;
+                            final isSeenSpot = mine &&
+                                latestSeenOutgoingId != null &&
+                                msgId == latestSeenOutgoingId;
                             final time = _formatTime(m['created_at']?.toString());
-                            return Align(
-                              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(vertical: 4),
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: mine
-                                        ? colors.primary
-                                        : colors.surfaceContainerHighest,
-                                    borderRadius: BorderRadius.only(
-                                      topLeft: const Radius.circular(18),
-                                      topRight: const Radius.circular(18),
-                                      bottomLeft: Radius.circular(mine ? 18 : 4),
-                                      bottomRight: Radius.circular(mine ? 4 : 18),
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                                    children: [
-                                      SelectableText(
-                                        m['body']?.toString() ?? '',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          color: mine ? colors.onPrimary : colors.onSurface,
+                            final currDt = DateTime.tryParse(m['created_at']?.toString() ?? '')?.toLocal();
+                            final olderDt = i + 1 < messages.length
+                                ? DateTime.tryParse(messages[i + 1]['created_at']?.toString() ?? '')?.toLocal()
+                                : null;
+                            final showDateChip = currDt != null &&
+                                (olderDt == null ||
+                                    currDt.year != olderDt.year ||
+                                    currDt.month != olderDt.month ||
+                                    currDt.day != olderDt.day);
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (showDateChip)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    child: Center(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 4,
                                         ),
-                                      ),
-                                      if (time.isNotEmpty) ...[
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          time,
+                                        decoration: BoxDecoration(
+                                          color: colors.surfaceContainerHighest,
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          _dateLabel(currDt),
                                           style: TextStyle(
-                                            fontSize: 10,
-                                            color: mine
-                                                ? colors.onPrimary.withValues(alpha: 0.85)
-                                                : colors.onSurfaceVariant,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: colors.onSurfaceVariant,
                                           ),
                                         ),
-                                      ],
-                                    ],
+                                      ),
+                                    ),
+                                  ),
+                                Align(
+                                  alignment: mine
+                                      ? Alignment.centerRight
+                                      : Alignment.centerLeft,
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        BoxConstraints(maxWidth: maxBubbleWidth),
+                                    child: GestureDetector(
+                                      onLongPress: () => _showMessageActions(m, mine),
+                                      onTap: localStatus == 'failed'
+                                          ? () => _retryFailedOptimistic(m)
+                                          : null,
+                                      child: Container(
+                                        margin: EdgeInsets.only(
+                                          top: 3,
+                                          bottom: isSeenSpot ? 2 : 3,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 10,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isDeleted
+                                              ? colors.surfaceContainerHighest
+                                                  .withValues(alpha: 0.65)
+                                              : mine
+                                                  ? colors.primary
+                                                  : colors.surfaceContainerHighest,
+                                          borderRadius: BorderRadius.only(
+                                            topLeft: const Radius.circular(18),
+                                            topRight: const Radius.circular(18),
+                                            bottomLeft:
+                                                Radius.circular(mine ? 18 : 4),
+                                            bottomRight:
+                                                Radius.circular(mine ? 4 : 18),
+                                          ),
+                                          border: isDeleted
+                                              ? Border.all(
+                                                  color: colors.outlineVariant,
+                                                )
+                                              : localStatus == 'failed'
+                                                  ? Border.all(
+                                                      color: colors.error,
+                                                      width: 1.5,
+                                                    )
+                                                  : null,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment: mine
+                                              ? CrossAxisAlignment.end
+                                              : CrossAxisAlignment.start,
+                                          children: [
+                                            if (isDeleted)
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.block_rounded,
+                                                    size: 14,
+                                                    color: colors.onSurfaceVariant,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Flexible(
+                                                    child: Text(
+                                                      'This message was deleted',
+                                                      style: TextStyle(
+                                                        fontSize: 14,
+                                                        fontStyle: FontStyle.italic,
+                                                        color:
+                                                            colors.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              )
+                                            else
+                                              SelectableText(
+                                                m['body']?.toString() ?? '',
+                                                style: TextStyle(
+                                                  fontSize: 15,
+                                                  color: mine
+                                                      ? colors.onPrimary
+                                                      : colors.onSurface,
+                                                ),
+                                              ),
+                                            const SizedBox(height: 3),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (localStatus == 'failed') ...[
+                                                  Icon(
+                                                    Icons.error_outline_rounded,
+                                                    size: 12,
+                                                    color: mine
+                                                        ? const Color(0xFFFCA5A5)
+                                                        : colors.error,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    'Tap to retry',
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: mine
+                                                          ? const Color(0xFFFCA5A5)
+                                                          : colors.error,
+                                                    ),
+                                                  ),
+                                                ] else ...[
+                                                  if (isEdited)
+                                                    Text(
+                                                      'Edited · ',
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        fontStyle: FontStyle.italic,
+                                                        color: mine
+                                                            ? colors.onPrimary
+                                                                .withValues(alpha: 0.8)
+                                                            : colors.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  if (time.isNotEmpty)
+                                                    Text(
+                                                      time,
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        color: isDeleted
+                                                            ? colors.onSurfaceVariant
+                                                            : mine
+                                                                ? colors.onPrimary
+                                                                    .withValues(alpha: 0.85)
+                                                                : colors.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  if (mine && !isDeleted && !isSeenSpot) ...[
+                                                    const SizedBox(width: 4),
+                                                    Icon(
+                                                      localStatus == 'sending'
+                                                          ? Icons.schedule_rounded
+                                                          : isDelivered
+                                                              ? Icons.done_all_rounded
+                                                              : Icons.check_rounded,
+                                                      size: 13,
+                                                      color: colors.onPrimary
+                                                          .withValues(
+                                                        alpha: isDelivered ? 0.95 : 0.78,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
+                                // Tiny client profile avatar dot = Seen (replaces blue ticks!).
+                                if (isSeenSpot)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(right: 4, bottom: 4),
+                                      child: GestureDetector(
+                                        onTap: () => _showMessageInfo(m),
+                                        child: Tooltip(
+                                          message: 'Seen by ${widget.name}',
+                                          child: _MiniSeenAvatar(
+                                            name: widget.name,
+                                            avatarUrl: widget.avatarUrl,
+                                            size: 15,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             );
                           },
                         );
@@ -2858,6 +3576,39 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                   },
                 ),
         ),
+        if (_editingMessageId != null)
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              border: Border(
+                top: BorderSide(color: colors.outlineVariant),
+                left: BorderSide(color: colors.primary, width: 3),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.edit_rounded, size: 16, color: colors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Editing message',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Cancel edit',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _cancelEdit,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                ),
+              ],
+            ),
+          ),
         SafeArea(
           top: false,
           child: Padding(
@@ -2874,7 +3625,9 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => send(),
                     decoration: InputDecoration(
-                      hintText: 'Message ${widget.name}',
+                      hintText: _editingMessageId != null
+                          ? 'Edit message…'
+                          : 'Message ${widget.name}',
                       counterText: '',
                       filled: true,
                       fillColor: colors.surfaceContainerHighest,
@@ -2891,9 +3644,14 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                   color: colors.primary,
                   shape: const CircleBorder(),
                   child: IconButton(
-                    tooltip: 'Send',
+                    tooltip: _editingMessageId != null ? 'Save edit' : 'Send',
                     onPressed: sending ? null : send,
-                    icon: Icon(Icons.send_rounded, color: colors.onPrimary),
+                    icon: Icon(
+                      _editingMessageId != null
+                          ? Icons.check_rounded
+                          : Icons.send_rounded,
+                      color: colors.onPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -2901,6 +3659,67 @@ class _FriendChatScreenState extends State<FriendChatScreen>
           ),
         ),
       ]),
+    );
+  }
+}
+
+class _MiniSeenAvatar extends StatelessWidget {
+  const _MiniSeenAvatar({
+    required this.name,
+    this.avatarUrl,
+    this.size = 15,
+  });
+
+  final String name;
+  final String? avatarUrl;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final hasAvatar = avatarUrl != null && avatarUrl!.startsWith('https://');
+    final initial = _safeAvatarInitials(name);
+    final short = initial.isNotEmpty ? initial.characters.first : '?';
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: colors.primaryContainer,
+        border: Border.all(color: colors.surface, width: 1.2),
+      ),
+      child: ClipOval(
+        child: hasAvatar
+            ? Image.network(
+                avatarUrl!,
+                width: size,
+                height: size,
+                fit: BoxFit.cover,
+                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                errorBuilder: (_, __, ___) => Center(
+                  child: Text(
+                    short,
+                    style: TextStyle(
+                      fontSize: size * 0.56,
+                      fontWeight: FontWeight.w900,
+                      color: colors.onPrimaryContainer,
+                      height: 1,
+                    ),
+                  ),
+                ),
+              )
+            : Center(
+                child: Text(
+                  short,
+                  style: TextStyle(
+                    fontSize: size * 0.56,
+                    fontWeight: FontWeight.w900,
+                    color: colors.onPrimaryContainer,
+                    height: 1,
+                  ),
+                ),
+              ),
+      ),
     );
   }
 }

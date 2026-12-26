@@ -39,6 +39,7 @@ class CallController extends ChangeNotifier {
   EventsListener<RoomEvent>? _roomListener;
   Timer? _durationTimer;
   Timer? _ringTimeout;
+  Timer? _reconnectTimeout;
   Timer? _ringbackTimer;
   Timer? _ringRetryTimer;
   bool _ringAckReceived = false;
@@ -328,6 +329,7 @@ class CallController extends ChangeNotifier {
           if (e.participant is RemoteParticipant &&
               e.publication.kind == TrackType.AUDIO) {
             peerMuted = true;
+            peerSpeaking = false;
             notifyListeners();
           }
         })
@@ -351,11 +353,23 @@ class CallController extends ChangeNotifier {
           if (!_disposing && isConnected) {
             phase = CallPhase.reconnecting;
             localQuality = ConnectionQuality.lost;
+            _reconnectTimeout?.cancel();
+            _reconnectTimeout = Timer(const Duration(seconds: 25), () {
+              if (!_disposing && phase == CallPhase.reconnecting) {
+                _terminate(
+                  message: 'Connection lost. Please retry.',
+                  notifyPeer: false,
+                  reason: 'ended',
+                );
+              }
+            });
             notifyListeners();
           }
         })
         ..on<RoomReconnectedEvent>((_) {
           if (!_disposing) {
+            _reconnectTimeout?.cancel();
+            _reconnectTimeout = null;
             localQuality = ConnectionQuality.unknown;
             phase = elapsedSeconds > 0 || room.remoteParticipants.isNotEmpty
                 ? CallPhase.connected
@@ -423,7 +437,7 @@ class CallController extends ChangeNotifier {
         try {
           await AudioManager.instance.setSpeakerOutputPreferred(
             speakerOn,
-            force: true,
+            force: false,
           );
         } catch (_) {}
       }
@@ -526,8 +540,10 @@ class CallController extends ChangeNotifier {
     notifyListeners();
     _durationTimer?.cancel();
     _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      elapsedSeconds++;
-      notifyListeners();
+      if (phase == CallPhase.connected) {
+        elapsedSeconds++;
+        notifyListeners();
+      }
     });
   }
 
@@ -743,6 +759,8 @@ class CallController extends ChangeNotifier {
     _openingGuard = false;
     _ringTimeout?.cancel();
     _ringTimeout = null;
+    _reconnectTimeout?.cancel();
+    _reconnectTimeout = null;
     _stopRingRetry();
     _stopRingback();
     _ringAckReceived = false;
