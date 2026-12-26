@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -9,11 +10,12 @@ import 'package:pageclock/features/app_update/apk_downloader.dart';
 
 class _StreamedBodyClient extends http.BaseClient {
   final Stream<List<int>> body;
-  _StreamedBodyClient(this.body);
+  final int? contentLength;
+  _StreamedBodyClient(this.body, {this.contentLength});
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async =>
-      http.StreamedResponse(body, 200);
+      http.StreamedResponse(body, 200, contentLength: contentLength);
 }
 
 class _OversizedContentLengthClient extends http.BaseClient {
@@ -27,6 +29,12 @@ class _OversizedContentLengthClient extends http.BaseClient {
         200,
         contentLength: contentLength,
       );
+}
+
+class _PendingSendClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      Completer<http.StreamedResponse>().future;
 }
 
 void main() {
@@ -62,7 +70,9 @@ void main() {
   const releaseApk =
       'https://github.com/koushik4475/pageclock/releases/download/v1.0.0+119/PageClock.apk';
 
-  test('accepts only PageClock release assets and the approved GitHub CDN redirects', () {
+  test(
+      'accepts only PageClock release assets and the approved GitHub CDN redirects',
+      () {
     final accepted = [
       releaseApk,
       'https://github.com:443/koushik4475/pageclock/releases/download/v1.0.0/PageClock.apk',
@@ -107,9 +117,14 @@ void main() {
     }
   });
 
-  test('downloads through a trusted GitHub CDN and verifies checksum plus APK ZIP header', () async {
+  test(
+      'downloads through a trusted GitHub CDN and verifies checksum plus APK ZIP header',
+      () async {
     final apkBytes = <int>[
-      0x50, 0x4B, 0x03, 0x04,
+      0x50,
+      0x4B,
+      0x03,
+      0x04,
       ...utf8.encode('test apk payload'),
     ];
     final expectedSha = sha256.convert(apkBytes).toString();
@@ -160,7 +175,8 @@ void main() {
     expect(requestStarted, isFalse);
   });
 
-  test('rejects redirects to untrusted hosts and other GitHub repositories', () async {
+  test('rejects redirects to untrusted hosts and other GitHub repositories',
+      () async {
     for (final redirect in [
       'https://attacker.example/payload.apk',
       'https://github.com/attacker/repo/releases/download/v1.0.0/app.apk',
@@ -211,11 +227,13 @@ void main() {
     expect(secondReleaseRequested, isFalse);
   });
 
-  test('rejects a non-APK payload even when its checksum matches and removes it', () async {
+  test(
+      'rejects a non-APK payload even when its checksum matches and removes it',
+      () async {
     final invalidBytes = utf8.encode('<html>not an apk</html>');
     final expectedSha = sha256.convert(invalidBytes).toString();
-    final client = MockClient((request) async =>
-        http.Response.bytes(invalidBytes, 200));
+    final client =
+        MockClient((request) async => http.Response.bytes(invalidBytes, 200));
 
     await expectLater(
       ApkDownloader(client: client).downloadAndVerifyApk(
@@ -227,7 +245,9 @@ void main() {
 
     final remaining = await testTempDirectory!
         .list()
-        .where((entity) => entity.path.split(Platform.pathSeparator).last
+        .where((entity) => entity.path
+            .split(Platform.pathSeparator)
+            .last
             .startsWith('pageclock_update_'))
         .toList();
     expect(remaining, isEmpty);
@@ -235,8 +255,8 @@ void main() {
 
   test('rejects checksum mismatches and deletes the downloaded file', () async {
     final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, ...List<int>.filled(128, 7)];
-    final client = MockClient((request) async =>
-        http.Response.bytes(apkBytes, 200));
+    final client =
+        MockClient((request) async => http.Response.bytes(apkBytes, 200));
 
     await expectLater(
       ApkDownloader(client: client).downloadAndVerifyApk(
@@ -266,7 +286,9 @@ void main() {
     expect(requestStarted, isFalse);
   });
 
-  test('rejects streamed APK overflow without Content-Length and removes partial file', () async {
+  test(
+      'rejects streamed APK overflow without Content-Length and removes partial file',
+      () async {
     final client = _StreamedBodyClient(
       Stream<List<int>>.fromIterable([
         utf8.encode('12345678'),
@@ -327,5 +349,89 @@ void main() {
       throwsA(isA<HttpException>()),
     );
     expect(requests, 9);
+  });
+
+  test('cancelling after the last chunk prevents a verified APK being returned',
+      () async {
+    final bytes = <int>[0x50, 0x4b, 0x03, 0x04, ...utf8.encode('payload')];
+    final token = CancellationToken();
+    final client =
+        _StreamedBodyClient(Stream.value(bytes), contentLength: bytes.length);
+
+    await expectLater(
+      ApkDownloader(client: client).downloadAndVerifyApk(
+        url: releaseApk,
+        expectedSha256: sha256.convert(bytes).toString(),
+        cancelToken: token,
+        onProgress: (_) => token.cancel(),
+      ),
+      throwsA(isA<DownloadCancelledException>()),
+    );
+    expect(await testTempDirectory!.list().isEmpty, isTrue);
+  });
+
+  test('cancelling a stalled stream responds without waiting for another chunk',
+      () async {
+    final listening = Completer<void>();
+    final body = StreamController<List<int>>(onListen: listening.complete);
+    final token = CancellationToken();
+    final download = ApkDownloader(
+      client: _StreamedBodyClient(body.stream),
+      networkTimeout: const Duration(seconds: 5),
+    ).downloadAndVerifyApk(
+      url: releaseApk,
+      expectedSha256: '0' * 64,
+      cancelToken: token,
+    );
+    await listening.future;
+    token.cancel();
+    await expectLater(download, throwsA(isA<DownloadCancelledException>()));
+    expect(await testTempDirectory!.list().isEmpty, isTrue);
+    await body.close();
+  });
+
+  test('request and stalled body both time out', () async {
+    await expectLater(
+      ApkDownloader(
+        client: _PendingSendClient(),
+        networkTimeout: const Duration(milliseconds: 20),
+      ).downloadAndVerifyApk(url: releaseApk, expectedSha256: '0' * 64),
+      throwsA(isA<TimeoutException>()),
+    );
+
+    final body = StreamController<List<int>>();
+    await expectLater(
+      ApkDownloader(
+        client: _StreamedBodyClient(body.stream),
+        networkTimeout: const Duration(milliseconds: 20),
+      ).downloadAndVerifyApk(url: releaseApk, expectedSha256: '0' * 64),
+      throwsA(isA<TimeoutException>()),
+    );
+    await body.close();
+    expect(await testTempDirectory!.list().isEmpty, isTrue);
+  });
+
+  test('a cancelled download does not prevent a fresh retry', () async {
+    final bytes = <int>[0x50, 0x4b, 0x03, 0x04, ...utf8.encode('retry')];
+    final expected = sha256.convert(bytes).toString();
+    final firstToken = CancellationToken()..cancel();
+    final downloader =
+        ApkDownloader(client: _StreamedBodyClient(Stream.value(bytes)));
+
+    await expectLater(
+      downloader.downloadAndVerifyApk(
+        url: releaseApk,
+        expectedSha256: expected,
+        cancelToken: firstToken,
+      ),
+      throwsA(isA<DownloadCancelledException>()),
+    );
+    final file = await downloader.downloadAndVerifyApk(
+      url: releaseApk,
+      expectedSha256: expected,
+      cancelToken: CancellationToken(),
+    );
+    expect(await file.readAsBytes(), bytes);
+    await file.delete();
   });
 }

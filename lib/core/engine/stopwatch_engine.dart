@@ -48,10 +48,24 @@ class StopwatchNotifier extends StateNotifier<StopwatchState> {
 
   late final Future<void> _restoreFuture;
   Future<void> get ready => _restoreFuture;
-  bool _startInProgress = false;
+  Future<void> _pending = Future<void>.value();
+
+  // Preserve tap times even when an earlier write is still pending.
+  Future<T> _enqueue<T>(Future<T> Function(int) action) {
+    final tappedAt = _nowUtcMs();
+    final result = _pending.then((_) async {
+      await _restoreFuture;
+      if (!mounted) throw StateError('Stopwatch disposed');
+      return action(tappedAt);
+    });
+    // Return errors to the caller without blocking subsequent commands.
+    _pending = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
 
   StopwatchNotifier(this._repository, {int Function()? nowUtcMs})
-      : _nowUtcMs = nowUtcMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch),
+      : _nowUtcMs =
+            nowUtcMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch),
         super(const StopwatchState(status: StopwatchStatus.idle)) {
     _restoreFuture = _restoreActiveSession();
   }
@@ -77,92 +91,88 @@ class StopwatchNotifier extends StateNotifier<StopwatchState> {
   void _startTicker() {
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (state.status == StopwatchStatus.running && state.currentSession != null) {
+      if (state.status == StopwatchStatus.running &&
+          state.currentSession != null) {
         final nowUtc = _nowUtcMs();
-        final elapsed = state.currentSession!.calculateCurrentDurationMs(nowUtc);
+        final elapsed =
+            state.currentSession!.calculateCurrentDurationMs(nowUtc);
         state = state.copyWith(elapsedMs: elapsed);
       }
     });
   }
 
-  Future<void> start({String? subjectId, String? note}) async {
-    // Do not create a new row until the persisted active session has been
-    // restored. Otherwise a fast first tap after cold launch can orphan a
-    // second active session while the async restore later replaces UI state.
-    await _restoreFuture;
-    if (_startInProgress) return;
-    _startInProgress = true;
-    try {
-      // If already running, ignore
-      if (state.status == StopwatchStatus.running) return;
+  Future<void> start({String? subjectId, String? note}) =>
+      _enqueue((nowUtc) async {
+        // If already running, ignore
+        if (state.status == StopwatchStatus.running) return;
 
-      // If currently paused, resume existing session instead of orphaning it
-      if (state.status == StopwatchStatus.paused && state.currentSession != null) {
-        await resume();
-        return;
-      }
+        // If currently paused, resume existing session instead of orphaning it
+        if (state.status == StopwatchStatus.paused &&
+            state.currentSession != null) {
+          await _resume(nowUtc);
+          return;
+        }
 
-      final nowUtc = _nowUtcMs();
-      final tzOffset = DateTime.now().timeZoneOffset.inMinutes;
+        final tzOffset = DateTime.now().timeZoneOffset.inMinutes;
 
-      final session = ReadingSession(
-        id: _uuid.v4(),
-        startedAtUtc: nowUtc,
-        endedAtUtc: null,
-        pausedAtUtc: null,
-        pausedTotalMs: 0,
-        durationMs: 0,
-        tzOffsetMin: tzOffset,
-        subjectId: subjectId,
-        note: note,
-        source: 'timer',
-        deviceId: 'local',
-        createdAt: nowUtc,
-        updatedAt: nowUtc,
-      );
+        final session = ReadingSession(
+          id: _uuid.v4(),
+          startedAtUtc: nowUtc,
+          endedAtUtc: null,
+          pausedAtUtc: null,
+          pausedTotalMs: 0,
+          durationMs: 0,
+          tzOffsetMin: tzOffset,
+          subjectId: subjectId,
+          note: note,
+          source: 'timer',
+          deviceId: 'local',
+          createdAt: nowUtc,
+          updatedAt: nowUtc,
+        );
 
-      await _repository.saveSession(session);
-      if (!mounted) return;
+        await _repository.saveSession(session);
+        if (!mounted) return;
 
-      state = StopwatchState(
-        status: StopwatchStatus.running,
-        currentSession: session,
-        elapsedMs: 0,
-      );
+        state = StopwatchState(
+          status: StopwatchStatus.running,
+          currentSession: session,
+          elapsedMs: 0,
+        );
 
-      _startTicker();
-    } finally {
-      _startInProgress = false;
-    }
-  }
+        _startTicker();
+      });
 
-  Future<void> pause() async {
-    await _restoreFuture;
-    if (state.status != StopwatchStatus.running || state.currentSession == null) return;
+  Future<void> pause() => _enqueue((nowUtc) async {
+        if (state.status != StopwatchStatus.running ||
+            state.currentSession == null) return;
 
-    _ticker?.cancel();
-    final nowUtc = _nowUtcMs();
+        final updated = state.currentSession!.copyWith(
+          pausedAtUtc: nowUtc,
+          updatedAt: nowUtc,
+        );
+        await _repository.updateSession(updated);
+        if (!mounted) return;
+        _ticker?.cancel();
 
-    final updated = state.currentSession!.copyWith(
-      pausedAtUtc: nowUtc,
-      updatedAt: nowUtc,
-    );
-    await _repository.updateSession(updated);
+        state = state.copyWith(
+          status: StopwatchStatus.paused,
+          currentSession: updated,
+          pauseTimestampUtc: nowUtc,
+          elapsedMs: updated.calculateCurrentDurationMs(nowUtc),
+        );
+      });
 
-    state = state.copyWith(
-      status: StopwatchStatus.paused,
-      currentSession: updated,
-      pauseTimestampUtc: nowUtc,
-    );
-  }
+  Future<void> resume() => _enqueue(_resume);
 
-  Future<void> resume() async {
-    await _restoreFuture;
-    if (state.status != StopwatchStatus.paused || state.currentSession == null) return;
+  Future<void> _resume(int nowUtc) async {
+    if (state.status != StopwatchStatus.paused || state.currentSession == null)
+      return;
 
-    final nowUtc = _nowUtcMs();
-    final pauseStart = state.currentSession!.pausedAtUtc ?? state.pauseTimestampUtc ?? nowUtc;
-    final pauseDuration = (nowUtc - pauseStart).clamp(0, double.maxFinite.toInt());
+    final pauseStart =
+        state.currentSession!.pausedAtUtc ?? state.pauseTimestampUtc ?? nowUtc;
+    final pauseDuration =
+        (nowUtc - pauseStart).clamp(0, double.maxFinite.toInt());
 
     final currentSession = state.currentSession!;
     final updatedSession = currentSession.copyWith(
@@ -178,6 +188,7 @@ class StopwatchNotifier extends StateNotifier<StopwatchState> {
     );
 
     await _repository.updateSession(updatedSession);
+    if (!mounted) return;
 
     state = state.copyWith(
       status: StopwatchStatus.running,
@@ -189,58 +200,64 @@ class StopwatchNotifier extends StateNotifier<StopwatchState> {
     _startTicker();
   }
 
-  Future<ReadingSession?> stop({int minSessionDurationMs = 10000, bool forceSave = false}) async {
-    await _restoreFuture;
-    if (state.currentSession == null) return null;
+  Future<ReadingSession?> stop(
+          {int minSessionDurationMs = 10000, bool forceSave = false}) =>
+      _enqueue<ReadingSession?>((nowUtc) async {
+        if (state.currentSession == null) return null;
 
-    _ticker?.cancel();
-    final nowUtc = _nowUtcMs();
+        var session = state.currentSession!;
+        if (state.status == StopwatchStatus.paused) {
+          final pauseStart =
+              session.pausedAtUtc ?? state.pauseTimestampUtc ?? nowUtc;
+          final additionalPause =
+              (nowUtc - pauseStart).clamp(0, double.maxFinite.toInt());
+          session = session.copyWith(
+            clearPausedAtUtc: true,
+            pausedTotalMs: session.pausedTotalMs + additionalPause,
+            pauseIntervals: additionalPause > 0
+                ? [
+                    ...session.pauseIntervals,
+                    PauseInterval(startedAtUtc: pauseStart, endedAtUtc: nowUtc),
+                  ]
+                : session.pauseIntervals,
+          );
+        }
 
-    var session = state.currentSession!;
-    if (state.status == StopwatchStatus.paused) {
-      final pauseStart = session.pausedAtUtc ?? state.pauseTimestampUtc ?? nowUtc;
-      final additionalPause = (nowUtc - pauseStart).clamp(0, double.maxFinite.toInt());
-      session = session.copyWith(
-        clearPausedAtUtc: true,
-        pausedTotalMs: session.pausedTotalMs + additionalPause,
-        pauseIntervals: additionalPause > 0
-            ? [
-                ...session.pauseIntervals,
-                PauseInterval(startedAtUtc: pauseStart, endedAtUtc: nowUtc),
-              ]
-            : session.pauseIntervals,
-      );
-    }
+        final finalDuration = session.calculateCurrentDurationMs(nowUtc);
 
-    final finalDuration = session.calculateCurrentDurationMs(nowUtc);
+        // If shorter than threshold and user or system discards
+        if (finalDuration < minSessionDurationMs &&
+            minSessionDurationMs > 0 &&
+            !forceSave) {
+          await _repository.softDeleteSession(session.id);
+          _reset();
+          return null;
+        }
 
-    // If shorter than threshold and user or system discards
-    if (finalDuration < minSessionDurationMs && minSessionDurationMs > 0 && !forceSave) {
-      await _repository.softDeleteSession(session.id);
-      state = const StopwatchState(status: StopwatchStatus.idle);
-      return null;
-    }
+        final finishedSession = session.copyWith(
+          clearPausedAtUtc: true,
+          endedAtUtc: nowUtc,
+          durationMs: finalDuration,
+          updatedAt: nowUtc,
+        );
 
-    final finishedSession = session.copyWith(
-      clearPausedAtUtc: true,
-      endedAtUtc: nowUtc,
-      durationMs: finalDuration,
-      updatedAt: nowUtc,
-    );
-
-    await _repository.updateSession(finishedSession);
-    state = const StopwatchState(status: StopwatchStatus.idle);
-    return finishedSession;
-  }
+        await _repository.updateSession(finishedSession);
+        _reset();
+        return finishedSession;
+      });
 
   /// Discards the active session without saving it as a completed entry.
-  Future<void> cancel() async {
-    await _restoreFuture;
+  Future<void> cancel() => _enqueue((_) async {
+        final session = state.currentSession;
+        if (session != null) {
+          await _repository.softDeleteSession(session.id);
+        }
+        _reset();
+      });
+
+  void _reset() {
+    if (!mounted) return;
     _ticker?.cancel();
-    final session = state.currentSession;
-    if (session != null) {
-      await _repository.softDeleteSession(session.id);
-    }
     state = const StopwatchState(status: StopwatchStatus.idle);
   }
 

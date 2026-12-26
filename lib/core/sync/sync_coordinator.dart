@@ -174,18 +174,17 @@ class SyncCoordinator extends StateNotifier<SyncState> {
       );
 
       if (response.rows.isNotEmpty) {
-        final incomingSessions = <ReadingSession>[];
+        // A rejected local write must leave the page eligible for retry.
+        await _repository.applyRemote(
+          response.rows.map((row) => row.session).toList(),
+        );
         for (final row in response.rows) {
           if (row.serverSeq > highestSeqSeen) {
             highestSeqSeen = row.serverSeq;
           }
           // Mark in syncedVersions map so incoming rows are never echoed back
           _syncMeta.markSynced(row.session.id, row.session.updatedAt);
-          incomingSessions.add(row.session);
         }
-
-        // Apply to local repository using LWW merge
-        await _repository.applyRemote(incomingSessions);
         afterSeq = response.maxServerSeq;
       }
 

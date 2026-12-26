@@ -38,6 +38,7 @@ class ChecksumMismatchException implements Exception {
 
 class ApkDownloader {
   static const int maxApkBytes = 200 * 1024 * 1024;
+  static const Duration defaultNetworkTimeout = Duration(seconds: 20);
   static const Set<String> _trustedRedirectHosts = {
     'objects.githubusercontent.com',
     'release-assets.githubusercontent.com',
@@ -45,17 +46,44 @@ class ApkDownloader {
 
   final http.Client _client;
   final int _maxApkBytes;
+  final Duration _networkTimeout;
+  final bool _ownsClient;
 
-  ApkDownloader({http.Client? client})
+  ApkDownloader(
+      {http.Client? client, Duration networkTimeout = defaultNetworkTimeout})
       : _client = client ?? http.Client(),
-        _maxApkBytes = maxApkBytes;
+        _maxApkBytes = maxApkBytes,
+        _networkTimeout = networkTimeout,
+        _ownsClient = client == null;
 
   /// Allows boundary tests without streaming a full production-sized fixture.
   ApkDownloader.forTesting({
     http.Client? client,
     required int maxApkBytes,
+    Duration networkTimeout = defaultNetworkTimeout,
   })  : _client = client ?? http.Client(),
-        _maxApkBytes = maxApkBytes;
+        _maxApkBytes = maxApkBytes,
+        _networkTimeout = networkTimeout,
+        _ownsClient = client == null;
+
+  Future<T> _awaitOrCancel<T>(Future<T> operation, CancellationToken? token) {
+    if (token == null) return operation;
+    final result = Completer<T>();
+    void onCancel() {
+      if (!result.isCompleted)
+        result.completeError(const DownloadCancelledException());
+    }
+
+    token.addListener(onCancel);
+    operation.then((value) {
+      token.removeListener(onCancel);
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace trace) {
+      token.removeListener(onCancel);
+      if (!result.isCompleted) result.completeError(error, trace);
+    });
+    return result.future;
+  }
 
   static bool _hasSafeHttpsOrigin(Uri uri) =>
       uri.scheme.toLowerCase() == 'https' &&
@@ -64,8 +92,7 @@ class ApkDownloader {
       !uri.hasFragment;
 
   static bool _isTrustedReleaseAssetUri(Uri uri) {
-    if (!_hasSafeHttpsOrigin(uri) ||
-        uri.host.toLowerCase() != 'github.com') {
+    if (!_hasSafeHttpsOrigin(uri) || uri.host.toLowerCase() != 'github.com') {
       return false;
     }
     final segments = uri.pathSegments;
@@ -117,6 +144,24 @@ class ApkDownloader {
     void Function(DownloadProgress)? onProgress,
     CancellationToken? cancelToken,
   }) async {
+    try {
+      return await _downloadAndVerifyApk(
+        url: url,
+        expectedSha256: expectedSha256,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } finally {
+      if (_ownsClient) _client.close();
+    }
+  }
+
+  Future<File> _downloadAndVerifyApk({
+    required String url,
+    String? expectedSha256,
+    void Function(DownloadProgress)? onProgress,
+    CancellationToken? cancelToken,
+  }) async {
     if (!_isValidSha256(expectedSha256)) {
       throw StateError(
         'A valid SHA-256 checksum is required before installing an APK.',
@@ -135,15 +180,20 @@ class ApkDownloader {
     var redirects = 0;
 
     while (true) {
-      final request = http.Request('GET', currentUri)
-        ..followRedirects = false;
-      response = await _client.send(request);
+      cancelToken?.throwIfCancelled();
+      final request = http.Request('GET', currentUri)..followRedirects = false;
+      response = await _awaitOrCancel(
+        _client.send(request).timeout(_networkTimeout),
+        cancelToken,
+      );
 
       if (response.statusCode >= 300 &&
           response.statusCode < 400 &&
           response.headers.containsKey('location')) {
         final location = response.headers['location']!;
-        await response.stream.drain<void>();
+        await _awaitOrCancel(
+            response.stream.drain<void>().timeout(_networkTimeout),
+            cancelToken);
         final redirectedUri = currentUri.resolve(location);
         if (!isTrustedRedirectUriForTag(redirectedUri, expectedTag)) {
           throw HttpException(
@@ -161,7 +211,8 @@ class ApkDownloader {
     }
 
     if (response.statusCode != 200) {
-      await response.stream.drain<void>();
+      await _awaitOrCancel(
+          response.stream.drain<void>().timeout(_networkTimeout), cancelToken);
       throw HttpException(
         'Failed to download APK. HTTP status: ${response.statusCode}',
       );
@@ -169,7 +220,8 @@ class ApkDownloader {
 
     final totalBytes = response.contentLength ?? -1;
     if (totalBytes > _maxApkBytes) {
-      await response.stream.drain<void>();
+      await _awaitOrCancel(
+          response.stream.drain<void>().timeout(_networkTimeout), cancelToken);
       throw HttpException('APK exceeds the maximum allowed download size.');
     }
 
@@ -181,34 +233,43 @@ class ApkDownloader {
     var receivedBytes = 0;
 
     try {
-      await for (final chunk in response.stream) {
-        if (cancelToken?.isCancelled == true) {
-          throw Exception('Download cancelled by user.');
-        }
+      final iterator = StreamIterator(response.stream.timeout(_networkTimeout));
+      try {
+        while (await _awaitOrCancel(iterator.moveNext(), cancelToken)) {
+          final chunk = iterator.current;
+          cancelToken?.throwIfCancelled();
 
-        receivedBytes += chunk.length;
-        if (receivedBytes > _maxApkBytes) {
-          throw HttpException('APK exceeds the maximum allowed download size.');
-        }
-        sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (receivedBytes > _maxApkBytes) {
+            throw HttpException(
+                'APK exceeds the maximum allowed download size.');
+          }
+          sink.add(chunk);
 
-        if (onProgress != null && totalBytes > 0) {
-          onProgress(DownloadProgress(
-            receivedBytes: receivedBytes,
-            totalBytes: totalBytes,
-            progress: receivedBytes / totalBytes,
-          ));
+          if (onProgress != null && totalBytes > 0) {
+            onProgress(DownloadProgress(
+              receivedBytes: receivedBytes,
+              totalBytes: totalBytes,
+              progress: receivedBytes / totalBytes,
+            ));
+          }
         }
+      } finally {
+        await iterator.cancel();
       }
 
+      cancelToken?.throwIfCancelled();
+
       if (totalBytes >= 0 && receivedBytes != totalBytes) {
-        throw HttpException('APK download ended before all bytes were received.');
+        throw HttpException(
+            'APK download ended before all bytes were received.');
       }
 
       await sink.flush();
       await sink.close();
 
       final digest = await sha256.bind(targetFile.openRead()).first;
+      cancelToken?.throwIfCancelled();
       final actualSha256 = digest.toString().toLowerCase();
       final expected = expectedSha256!.trim().toLowerCase();
       if (actualSha256 != expected) {
@@ -231,6 +292,8 @@ class ApkDownloader {
           header[3] != 0x04) {
         throw const InvalidApkPayloadException();
       }
+
+      cancelToken?.throwIfCancelled();
 
       return targetFile;
     } catch (error) {
@@ -259,9 +322,33 @@ bool _isValidSha256(String? value) {
 
 class CancellationToken {
   bool _isCancelled = false;
+  final Set<void Function()> _listeners = {};
   bool get isCancelled => _isCancelled;
 
-  void cancel() {
-    _isCancelled = true;
+  void addListener(void Function() listener) {
+    if (_isCancelled) {
+      listener();
+    } else {
+      _listeners.add(listener);
+    }
   }
+
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  void throwIfCancelled() {
+    if (_isCancelled) throw const DownloadCancelledException();
+  }
+
+  void cancel() {
+    if (_isCancelled) return;
+    _isCancelled = true;
+    for (final listener in _listeners.toList()) {
+      listener();
+    }
+    _listeners.clear();
+  }
+}
+
+class DownloadCancelledException implements Exception {
+  const DownloadCancelledException();
 }

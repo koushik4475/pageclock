@@ -4,7 +4,8 @@ import 'package:intl/intl.dart';
 /// GitHub Contribution Matrix Heatmap Widget
 /// Displays a multi-week square grid (7 rows: Sun-Sat) with activity intensity levels
 class ContributionHeatmap extends StatelessWidget {
-  final Map<DateTime, int> dailyTotals; // Key: Date normalized to midnight, Value: minutes
+  final Map<DateTime, int>
+      dailyTotals; // Key: Date normalized to midnight, Value: minutes
   final int weeksToShow;
   final Function(DateTime date, int minutes)? onCellTap;
 
@@ -42,9 +43,11 @@ class ContributionHeatmap extends StatelessWidget {
 
     // Calculate grid start date: align to Sunday
     // weeksToShow weeks ago Sunday
-    final currentWeekday = today.weekday % 7; // Sunday is 0, Monday is 1, ..., Saturday is 6
+    final currentWeekday =
+        today.weekday % 7; // Sunday is 0, Monday is 1, ..., Saturday is 6
     final thisSunday = today.subtract(Duration(days: currentWeekday));
-    final startDate = thisSunday.subtract(Duration(days: (weeksToShow - 1) * 7));
+    final startDate =
+        thisSunday.subtract(Duration(days: (weeksToShow - 1) * 7));
 
     // Group weeks
     final List<List<DateTime>> weeks = [];
@@ -150,118 +153,138 @@ class ContributionHeatmap extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
-          // Scrollable Grid View
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            reverse: true, // Show most recent weeks on right
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Day Labels Column (Sun, Mon, Tue, Wed, Thu, Fri, Sat)
-                Padding(
-                  padding: const EdgeInsets.only(top: 18.0, right: 6),
-                  child: Column(
-                    children: List.generate(7, (d) {
-                      // Only label alternate days to save space like Toggl / GitHub
-                      final showText = d % 2 == 0;
-                      return Container(
-                        height: 14,
-                        margin: const EdgeInsets.symmetric(vertical: 2),
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          showText ? dayLabels[d] : '',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w500,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-
-                // Weeks Columns
-                ...List.generate(weeks.length, (wIdx) {
-                  final week = weeks[wIdx];
-                  final monthText = monthLabels[wIdx];
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final cellExtent = constraints.maxWidth < 600 ? 48.0 : 24.0;
+              final squareSize = cellExtent * 0.75;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Keep weekday labels visible while the weeks scroll.
+                  Padding(
+                    padding: const EdgeInsets.only(top: 18, right: 6),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Month Header
-                        SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: OverflowBox(
-                            maxWidth: 40,
+                      children: List.generate(7, (d) {
+                        return SizedBox(
+                          height: cellExtent,
+                          child: Align(
                             alignment: Alignment.centerLeft,
                             child: Text(
-                              monthText,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.visible,
+                              d.isEven ? dayLabels[d] : '',
                               style: TextStyle(
                                 fontSize: 9,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w500,
                                 color: colorScheme.onSurfaceVariant,
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 4),
+                        );
+                      }),
+                    ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      reverse: true, // Start with the most recent weeks.
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: List.generate(weeks.length, (wIdx) {
+                          final week = weeks[wIdx];
+                          final monthText = monthLabels[wIdx];
 
-                        // 7 Days in Week
-                        ...List.generate(7, (dIdx) {
-                          final date = week[dIdx];
-                          final isFuture = date.isAfter(today);
-                          final normalizedDate = DateTime(date.year, date.month, date.day);
-                          final minutes = dailyTotals[normalizedDate] ?? 0;
-
-                          return Tooltip(
-                            message: '${DateFormat('EEE, MMM d').format(date)}: ${minutes}m focus',
-                            preferBelow: false,
-                            child: InkWell(
-                              onTap: isFuture
-                                  ? null
-                                  : () {
-                                      if (onCellTap != null) {
-                                        onCellTap!(normalizedDate, minutes);
-                                      }
-                                    },
-                              borderRadius: BorderRadius.circular(3),
-                              child: Container(
-                                width: 14,
-                                height: 14,
-                                margin: const EdgeInsets.symmetric(vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: isFuture
-                                      ? Colors.transparent
-                                      : _getColorForIntensity(
-                                          minutes,
-                                          isDark,
-                                          colorScheme,
-                                        ),
-                                  borderRadius: BorderRadius.circular(3),
-                                  border: date == today
-                                      ? Border.all(
-                                          color: colorScheme.primary,
-                                          width: 1.5,
-                                        )
-                                      : null,
+                          return SizedBox(
+                            width: cellExtent,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Month Header
+                                SizedBox(
+                                  width: cellExtent,
+                                  height: 14,
+                                  child: OverflowBox(
+                                    maxWidth: 48,
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      monthText,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.visible,
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w600,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(height: 4),
+
+                                // 7 Days in Week
+                                ...List.generate(7, (dIdx) {
+                                  final date = week[dIdx];
+                                  final isFuture = date.isAfter(today);
+                                  final normalizedDate =
+                                      DateTime(date.year, date.month, date.day);
+                                  final minutes =
+                                      dailyTotals[normalizedDate] ?? 0;
+
+                                  return Tooltip(
+                                    message:
+                                        '${DateFormat('EEE, MMM d').format(date)}: ${minutes}m focus',
+                                    preferBelow: false,
+                                    child: InkWell(
+                                      key: ValueKey(
+                                          'heatmap-day-${date.year}-${date.month}-${date.day}'),
+                                      onTap: isFuture
+                                          ? null
+                                          : () {
+                                              if (onCellTap != null) {
+                                                onCellTap!(
+                                                    normalizedDate, minutes);
+                                              }
+                                            },
+                                      borderRadius: BorderRadius.circular(3),
+                                      child: SizedBox(
+                                        width: cellExtent,
+                                        height: cellExtent,
+                                        child: Center(
+                                          child: Container(
+                                            width: squareSize,
+                                            height: squareSize,
+                                            decoration: BoxDecoration(
+                                              color: isFuture
+                                                  ? Colors.transparent
+                                                  : _getColorForIntensity(
+                                                      minutes,
+                                                      isDark,
+                                                      colorScheme,
+                                                    ),
+                                              borderRadius:
+                                                  BorderRadius.circular(3),
+                                              border: date == today
+                                                  ? Border.all(
+                                                      color:
+                                                          colorScheme.primary,
+                                                      width: 1.5,
+                                                    )
+                                                  : null,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
                             ),
                           );
                         }),
-                      ],
+                      ),
                     ),
-                  );
-                }),
-              ],
-            ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),

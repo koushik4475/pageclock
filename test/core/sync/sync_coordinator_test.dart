@@ -76,6 +76,22 @@ class MockCloudSessionDataSource implements CloudSessionDataSource {
   }
 }
 
+class _RejectFirstPull extends WebSessionRepository {
+  _RejectFirstPull(SharedPreferences prefs, String key)
+      : super(prefs, storageKey: key, isUser: true);
+
+  bool reject = true;
+
+  @override
+  Future<void> applyRemote(List<ReadingSession> remoteRows) async {
+    if (reject) {
+      reject = false;
+      throw StateError('Storage quota exceeded');
+    }
+    await super.applyRemote(remoteRows);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -115,6 +131,30 @@ void main() {
         isUser: true,
       );
       dataSource = MockCloudSessionDataSource();
+    });
+
+    test('a failed local write leaves the pull unacknowledged until retry', () async {
+      repository = _RejectFirstPull(prefs, AccountScope.userSessionsKey(userId));
+      final remote = createSession(id: 'retry', updatedAt: 5000);
+      dataSource.remoteRows.add(CloudSessionRow(session: remote, serverSeq: 501));
+      final coordinator = SyncCoordinator(
+        prefs: prefs,
+        repository: repository,
+        dataSource: dataSource,
+        userId: userId,
+        autoSync: false,
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.sync();
+      expect(coordinator.syncMeta.cursor, 0);
+      expect(coordinator.syncMeta.syncedVersions, isEmpty);
+      expect(await repository.getAllSessions(), isEmpty);
+
+      await coordinator.sync();
+      expect(coordinator.syncMeta.cursor, 501);
+      expect(coordinator.syncMeta.syncedVersions[remote.id], remote.updatedAt);
+      expect((await repository.getAllSessions()).single.id, remote.id);
+      expect(dataSource.pushedBatches, isEmpty);
     });
 
     test('happy path: pulls remote changes and pushes local dirty sessions', () async {

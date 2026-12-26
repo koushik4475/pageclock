@@ -5,16 +5,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/reading_session.dart';
 import 'session_repository.dart';
 import '../sync/cloud_sync_session_repository.dart';
+import '../sync/session_merge.dart';
+import 'session_storage_lock_stub.dart'
+    if (dart.library.html) 'session_storage_lock_web.dart';
 
 /// Offline-first web repository that persists reading sessions in SharedPreferences
 /// partitioned by account scope.
 ///
 /// Features:
 /// 1. Injectable storage partition key (guest vs user:<uid>).
-/// 2. Read-merge-write in [_commit] with [SharedPreferences.reload] for cross-tab safety.
+/// 2. Locked read-merge-write with [SharedPreferences.reload] for cross-tab safety.
 /// 3. Tombstone-on-clear for user scope in [hardDeleteAll] to prevent cloud resurrection.
 /// 4. Sync methods for cloud coordinator ([allForSync], [applyRemote], [reloadFromStorage]).
-class WebSessionRepository implements SessionRepository, CloudSyncSessionRepository {
+class WebSessionRepository
+    implements SessionRepository, CloudSyncSessionRepository {
   final SharedPreferences _prefs;
   final String _storageKey;
   final bool isUserScope;
@@ -66,21 +70,40 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
     }
   }
 
-  /// Commits current cache to disk.
-  Future<void> _commit() async {
-    try {
-      final list = _cache.values.map((s) => s.toMap()).toList();
-      final saved = await _prefs.setString(_storageKey, json.encode(list));
-      if (!saved) {
-        throw StateError(
-          'Browser storage is full. Please export your reading data.',
-        );
-      }
-      _broadcast();
-    } catch (e) {
-      debugPrint('[WebSessionRepository] Error saving sessions: $e');
-      rethrow;
+  Future<Map<String, ReadingSession>> _readLatest() async {
+    await _prefs.reload();
+    final raw = _prefs.getString(_storageKey);
+    final latest = <String, ReadingSession>{};
+    if (raw == null || raw.isEmpty) return latest;
+    final decoded = json.decode(raw) as List<dynamic>;
+    for (final item in decoded) {
+      final session =
+          ReadingSession.fromMap(Map<String, dynamic>.from(item as Map));
+      latest[session.id] = session;
     }
+    return latest;
+  }
+
+  Future<bool> _writeChange(
+      bool Function(Map<String, ReadingSession>) change) async {
+    return SessionStorageLock.run(_storageKey, () async {
+      final latest = await _readLatest();
+      final changed = change(latest);
+      if (changed) {
+        final list = latest.values.map((s) => s.toMap()).toList();
+        final saved = await _prefs.setString(_storageKey, json.encode(list));
+        if (!saved) {
+          throw StateError(
+            'Browser storage is full. Please export your reading data.',
+          );
+        }
+      }
+      _cache
+        ..clear()
+        ..addAll(latest);
+      if (changed) _broadcast();
+      return changed;
+    });
   }
 
   void _broadcast() {
@@ -121,20 +144,14 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
 
   @override
   Future<void> saveSession(ReadingSession session) async {
-    final hadPrevious = _cache.containsKey(session.id);
-    final previous = _cache[session.id];
-    _cache[session.id] = session;
-    try {
-      await _commit();
-    } catch (_) {
-      if (hadPrevious) {
-        _cache[session.id] = previous!;
-      } else {
-        _cache.remove(session.id);
-      }
-      _broadcast();
-      rethrow;
-    }
+    await _writeChange((latest) {
+      final merged = SessionMerge.merge(
+        local: latest[session.id],
+        remote: session,
+      ).session;
+      latest[session.id] = merged;
+      return true;
+    });
   }
 
   @override
@@ -144,22 +161,19 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
 
   @override
   Future<void> softDeleteSession(String id, {int? deletedAt}) async {
-    final session = _cache[id];
-    if (session != null) {
+    await _writeChange((latest) {
+      final session = latest[id];
+      if (session == null) return false;
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final timestamp =
-          deletedAt ?? DateTime.now().toUtc().millisecondsSinceEpoch;
-      _cache[id] = session.copyWith(
+          deletedAt ?? (now > session.updatedAt ? now : session.updatedAt + 1);
+      latest[id] = session.copyWith(
         deletedAt: timestamp,
         updatedAt: timestamp,
+        clearNote: true,
       );
-      try {
-        await _commit();
-      } catch (_) {
-        _cache[id] = session;
-        _broadcast();
-        rethrow;
-      }
-    }
+      return true;
+    });
   }
 
   @override
@@ -167,25 +181,18 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
     required ReadingSession session,
     required int expectedDeletedAt,
   }) async {
-    final current = _cache[session.id];
-    if (current == null ||
-        current.deletedAt != expectedDeletedAt ||
-        current.updatedAt != expectedDeletedAt) {
-      return false;
-    }
-
-    _cache[session.id] = session.copyWith(
-      clearDeletedAt: true,
-      updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-    );
-    try {
-      await _commit();
+    return _writeChange((latest) {
+      final current = latest[session.id];
+      if (current == null ||
+          current.deletedAt != expectedDeletedAt ||
+          current.updatedAt != expectedDeletedAt) return false;
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      latest[session.id] = session.copyWith(
+        clearDeletedAt: true,
+        updatedAt: now > current.updatedAt ? now : current.updatedAt + 1,
+      );
       return true;
-    } catch (_) {
-      _cache[session.id] = current;
-      _broadcast();
-      rethrow;
-    }
+    });
   }
 
   @override
@@ -227,46 +234,33 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
   @override
   Future<void> hardDeleteAll() async {
     if (isUserScope) {
-      // User scope: soft-delete every session with tombstones so that
-      // the deletions sync to cloud rather than resurrecting on next pull.
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      final previous = Map<String, ReadingSession>.of(_cache);
-      for (final id in _cache.keys.toList()) {
-        final s = _cache[id]!;
-        _cache[id] = s.copyWith(
-          deletedAt: now,
-          updatedAt: now,
-          clearNote: true,
-        );
-      }
-      try {
-        await _commit();
-      } catch (_) {
-        _cache
-          ..clear()
-          ..addAll(previous);
-        _broadcast();
-        rethrow;
-      }
-    } else {
-      // Guest scope: remove key from disk and clear in-memory cache
-      final previous = Map<String, ReadingSession>.of(_cache);
-      _cache.clear();
-      try {
-        final hadStoredSessions = _prefs.containsKey(_storageKey);
-        final removed = await _prefs.remove(_storageKey);
-        if (hadStoredSessions && !removed) {
-          throw StateError(
-              'Browser storage rejected the PageClock data reset.');
+      await _writeChange((latest) {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        for (final entry in latest.entries.toList()) {
+          final s = entry.value;
+          final timestamp = now > s.updatedAt ? now : s.updatedAt + 1;
+          latest[entry.key] = s.copyWith(
+            deletedAt: timestamp,
+            updatedAt: timestamp,
+            clearNote: true,
+          );
         }
+        return latest.isNotEmpty;
+      });
+    } else {
+      await SessionStorageLock.run(_storageKey, () async {
+        await _prefs.reload();
+        final hadStoredSessions = _prefs.containsKey(_storageKey);
+        if (hadStoredSessions) {
+          final removed = await _prefs.remove(_storageKey);
+          if (!removed) {
+            throw StateError(
+                'Browser storage rejected the PageClock data reset.');
+          }
+        }
+        _cache.clear();
         _broadcast();
-      } catch (_) {
-        _cache
-          ..clear()
-          ..addAll(previous);
-        _broadcast();
-        rethrow;
-      }
+      });
     }
   }
 
@@ -283,36 +277,33 @@ class WebSessionRepository implements SessionRepository, CloudSyncSessionReposit
   /// Uses LWW conflict resolution; saves to disk without side effects.
   Future<void> applyRemote(List<ReadingSession> remoteRows) async {
     if (remoteRows.isEmpty) return;
+    await _writeChange((latest) {
+      var changed = false;
+      for (final remote in remoteRows) {
+        final local = latest[remote.id];
+        var shouldReplace = local == null;
+        if (local != null) {
+          if (remote.updatedAt > local.updatedAt) {
+            shouldReplace = true;
+          } else if (remote.updatedAt == local.updatedAt) {
+            // Tombstone wins on tie; otherwise the server wins the tie.
+            shouldReplace = remote.deletedAt != null || local.deletedAt == null;
+          }
+        }
 
-    var changed = false;
-    for (final remote in remoteRows) {
-      final local = _cache[remote.id];
-      var shouldReplace = local == null;
-      if (local != null) {
-        if (remote.updatedAt > local.updatedAt) {
-          shouldReplace = true;
-        } else if (remote.updatedAt == local.updatedAt) {
-          // Tombstone wins on tie; otherwise the server wins the tie.
-          shouldReplace =
-              remote.deletedAt != null || local.deletedAt == null;
+        // A provider listening to this repository triggers another sync for
+        // every local stream emission. Do not write/broadcast an identical
+        // server row or pull->merge->push can keep scheduling itself forever.
+        if (shouldReplace &&
+            (local == null ||
+                jsonEncode(remote.toMap()) != jsonEncode(local.toMap()))) {
+          latest[remote.id] = remote;
+          changed = true;
         }
       }
 
-      // A provider listening to this repository triggers another sync for
-      // every local stream emission. Do not write/broadcast an identical
-      // server row or pull->merge->push can keep scheduling itself forever.
-      if (shouldReplace &&
-          (local == null ||
-              jsonEncode(remote.toMap()) != jsonEncode(local.toMap()))) {
-        _cache[remote.id] = remote;
-        changed = true;
-      }
-    }
-
-    if (!changed) return;
-    final list = _cache.values.map((s) => s.toMap()).toList();
-    await _prefs.setString(_storageKey, json.encode(list));
-    _broadcast();
+      return changed;
+    });
   }
 
   @override

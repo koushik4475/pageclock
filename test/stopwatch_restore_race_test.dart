@@ -20,7 +20,59 @@ class _DelayedRestoreRepository extends InMemorySessionRepository {
   }
 }
 
+class _DelayedPauseRepository extends InMemorySessionRepository {
+  final writing = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> updateSession(ReadingSession session) async {
+    if (session.pausedAtUtc != null) {
+      writing.complete();
+      await release.future;
+    }
+    await super.updateSession(session);
+  }
+}
+
 void main() {
+  test('a slow pause cannot revive a stopped session', () async {
+    final repository = _DelayedPauseRepository();
+    var now = 100000;
+    final timer = StopwatchNotifier(repository, nowUtcMs: () => now);
+    addTearDown(timer.dispose);
+    await timer.start();
+    now += 20000;
+    final pause = timer.pause();
+    await repository.writing.future;
+    now += 1500;
+    final stop = timer.stop();
+    await Future<void>.delayed(Duration.zero);
+    now += 5000;
+    repository.release.complete();
+    await pause;
+    final finished = await stop;
+    expect(timer.state.status, StopwatchStatus.idle);
+    expect(await repository.getActiveSession(), isNull);
+    final saved = (await repository.getAllSessions()).single;
+    expect(saved.endedAtUtc, 121500);
+    expect(saved.durationMs, 20000);
+    expect(finished!.pausedTotalMs, 1500);
+  });
+
+  test('a failed pause does not block a queued stop', () async {
+    final repository = _DelayedPauseRepository();
+    final timer = StopwatchNotifier(repository);
+    addTearDown(timer.dispose);
+    await timer.start();
+    final pause = expectLater(timer.pause(), throwsStateError);
+    await repository.writing.future;
+    final stop = timer.stop(forceSave: true);
+    repository.release.completeError(StateError('write failed'));
+    await pause;
+    expect(await stop, isNotNull);
+    expect(timer.state.status, StopwatchStatus.idle);
+  });
+
   group('Stopwatch active-session restoration', () {
     test('start waits for persisted active session before creating a new row', () async {
       final startedAt = DateTime.now().toUtc().millisecondsSinceEpoch - 60000;

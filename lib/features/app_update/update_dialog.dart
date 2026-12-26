@@ -6,8 +6,10 @@ import 'update_model.dart';
 
 class UpdateDialog extends StatefulWidget {
   final AppReleaseInfo releaseInfo;
+  final ApkDownloader Function()? downloaderFactory;
 
-  const UpdateDialog({super.key, required this.releaseInfo});
+  const UpdateDialog(
+      {super.key, required this.releaseInfo, this.downloaderFactory});
 
   static Future<void> show(BuildContext context, AppReleaseInfo releaseInfo) {
     return showDialog(
@@ -46,27 +48,33 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _verifiedApkFile = null;
       _cancelToken = CancellationToken();
     });
+    final token = _cancelToken!;
 
-    final downloader = ApkDownloader();
+    final downloader = widget.downloaderFactory?.call() ?? ApkDownloader();
 
     try {
       final file = await downloader.downloadAndVerifyApk(
         url: widget.releaseInfo.apkDownloadUrl,
         expectedSha256: widget.releaseInfo.expectedSha256,
-        cancelToken: _cancelToken,
+        cancelToken: token,
         onProgress: (p) {
-          if (mounted) {
+          if (mounted && !token.isCancelled && identical(_cancelToken, token)) {
             setState(() {
               _progress = p.progress;
-              final recMb = (p.receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+              final recMb =
+                  (p.receivedBytes / (1024 * 1024)).toStringAsFixed(1);
               final totMb = (p.totalBytes / (1024 * 1024)).toStringAsFixed(1);
-              _statusText = 'Downloading: $recMb MB / $totMb MB (${(p.progress * 100).toInt()}%)';
+              _statusText =
+                  'Downloading: $recMb MB / $totMb MB (${(p.progress * 100).toInt()}%)';
             });
           }
         },
       );
 
-      if (!mounted) return;
+      if (!mounted || token.isCancelled || !identical(_cancelToken, token)) {
+        await file.delete();
+        return;
+      }
 
       setState(() {
         _isDownloading = false;
@@ -77,15 +85,16 @@ class _UpdateDialogState extends State<UpdateDialog> {
       // Automatically launch the native system installer
       await _installVerifiedApk();
     } on ChecksumMismatchException {
-      if (mounted) {
+      if (mounted && identical(_cancelToken, token)) {
         setState(() {
           _isDownloading = false;
-          _errorMessage = 'Security Warning: SHA-256 Checksum Mismatch!\nThe downloaded APK was deleted and will not be installed.';
+          _errorMessage =
+              'Security Warning: SHA-256 Checksum Mismatch!\nThe downloaded APK was deleted and will not be installed.';
         });
       }
     } catch (e) {
-      if (!mounted) return;
-      if (_cancelToken?.isCancelled == true) {
+      if (!mounted || !identical(_cancelToken, token)) return;
+      if (token.isCancelled) {
         setState(() {
           _isDownloading = false;
           _statusText = 'Download cancelled';
@@ -94,7 +103,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
       } else {
         setState(() {
           _isDownloading = false;
-          _errorMessage = 'Could not download or verify the update. Please try again.';
+          _errorMessage =
+              'Could not download or verify the update. Please try again.';
         });
       }
     }
@@ -128,7 +138,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final sizeMb = (widget.releaseInfo.apkSize / (1024 * 1024)).toStringAsFixed(1);
+    final sizeMb =
+        (widget.releaseInfo.apkSize / (1024 * 1024)).toStringAsFixed(1);
 
     return PopScope(
       canPop: !_isDownloading,
@@ -203,11 +214,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
                         children: [
                           Text(
                             'Download Size',
-                            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+                            style: TextStyle(
+                                color: cs.onSurfaceVariant, fontSize: 13),
                           ),
                           Text(
                             '$sizeMb MB',
-                            style: TextStyle(color: cs.onSurface, fontSize: 13, fontWeight: FontWeight.w500),
+                            style: TextStyle(
+                                color: cs.onSurface,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500),
                           ),
                         ],
                       ),
@@ -215,7 +230,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
                         Divider(height: 20, color: cs.outlineVariant),
                         Text(
                           'Release Notes',
-                          style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500),
                         ),
                         const SizedBox(height: 6),
                         ConstrainedBox(
@@ -279,17 +297,20 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     decoration: BoxDecoration(
                       color: cs.primaryContainer,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+                      border:
+                          Border.all(color: cs.primary.withValues(alpha: 0.35)),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.verified_user_outlined, color: cs.onPrimaryContainer, size: 16),
+                        Icon(Icons.verified_user_outlined,
+                            color: cs.onPrimaryContainer, size: 16),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             _infoMessage!,
-                            style: TextStyle(color: cs.onPrimaryContainer, fontSize: 12),
+                            style: TextStyle(
+                                color: cs.onPrimaryContainer, fontSize: 12),
                           ),
                         ),
                       ],
@@ -303,16 +324,19 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     decoration: BoxDecoration(
                       color: cs.errorContainer,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: cs.error.withValues(alpha: 0.35)),
+                      border:
+                          Border.all(color: cs.error.withValues(alpha: 0.35)),
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.error_outline, color: cs.onErrorContainer, size: 16),
+                        Icon(Icons.error_outline,
+                            color: cs.onErrorContainer, size: 16),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             _errorMessage!,
-                            style: TextStyle(color: cs.onErrorContainer, fontSize: 12),
+                            style: TextStyle(
+                                color: cs.onErrorContainer, fontSize: 12),
                           ),
                         ),
                       ],
@@ -330,24 +354,32 @@ class _UpdateDialogState extends State<UpdateDialog> {
                         onPressed: () => Navigator.of(context).pop(),
                         style: TextButton.styleFrom(
                           foregroundColor: cs.onSurfaceVariant,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
                         ),
                         child: const Text('Later'),
                       ),
                       if (_verifiedApkFile != null)
                         IconButton(
-                          icon: Icon(Icons.share_outlined, color: cs.onSurfaceVariant),
+                          icon: Icon(Icons.share_outlined,
+                              color: cs.onSurfaceVariant),
                           tooltip: 'Share APK',
                           onPressed: _shareVerifiedApk,
                         ),
                       FilledButton(
-                        onPressed: _verifiedApkFile == null ? _startDownload : _installVerifiedApk,
+                        onPressed: _verifiedApkFile == null
+                            ? _startDownload
+                            : _installVerifiedApk,
                         style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
                         ),
                         child: Text(
-                          _verifiedApkFile == null ? 'Update Now' : 'Install Update',
+                          _verifiedApkFile == null
+                              ? 'Update Now'
+                              : 'Install Update',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
