@@ -6,7 +6,6 @@ import '../../../core/account/account_scope.dart';
 import '../../../core/cloud/cloud_config.dart';
 import '../../../core/settings/app_settings.dart';
 import '../../../core/widgets/pageclock_brand_mark.dart';
-import '../../../main.dart';
 import '../../auth/presentation/auth_dialogs.dart';
 
 /// Provider tracking whether the user has finished or skipped the initial onboarding.
@@ -36,32 +35,23 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 }
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
-  void _navigateToMainShell() {
-    ref.read(onboardingCompletedProvider.notifier).complete();
-    Navigator.of(context).pushReplacement(
-      PageRouteBuilder(
-        pageBuilder: (_, __, ___) => const MainNavigationShell(),
-        transitionsBuilder: (_, animation, __, child) {
-          return FadeTransition(opacity: animation, child: child);
-        },
-        transitionDuration: const Duration(milliseconds: 350),
-      ),
-    );
+  Future<void> _completeOnboarding() async {
+    await ref.read(onboardingCompletedProvider.notifier).complete();
   }
 
-  void _onSignInPressed() async {
+  Future<void> _onSignInPressed() async {
     await showSignInDialog(context);
     if (!mounted) return;
     final scope = ref.read(accountScopeProvider);
     if (scope.isUser) {
-      _navigateToMainShell();
+      await _completeOnboarding();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -81,15 +71,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       width: 80,
                       height: 80,
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.surface,
+                        color: colors.surface,
                         borderRadius: BorderRadius.circular(22),
                         border: Border.all(
-                          color: theme.colorScheme.outline,
+                          color: colors.outlineVariant,
                           width: 1.2,
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.2),
+                            color: colors.shadow.withOpacity(0.14),
                             blurRadius: 20,
                             offset: const Offset(0, 8),
                           ),
@@ -98,8 +88,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       child: Center(
                         child: PageClockBrandMark(
                           size: 60,
-                          inkColor: theme.colorScheme.onSurface,
-                          accentColor: theme.colorScheme.primary,
+                          inkColor: colors.onSurface,
+                          accentColor: colors.primary,
                         ),
                       ),
                     ),
@@ -113,7 +103,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     style: theme.textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.5,
-                      color: theme.colorScheme.onSurface,
+                      color: colors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -121,7 +111,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     'READ · FOCUS · TRACK',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.primary,
+                      color: colors.primary,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.2,
                     ),
@@ -145,27 +135,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   const SizedBox(height: 16),
                   _buildFeatureRow(
                     context,
-                    icon: Icons.cloud_sync_outlined,
-                    title: 'Optional Cloud Backup',
+                    icon: CloudConfig.isEnabled ? Icons.cloud_sync_outlined : Icons.lock_outline,
+                    title: CloudConfig.isEnabled ? 'Optional Cloud Backup' : 'Private Offline Storage',
                     description: CloudConfig.isEnabled
                         ? 'Sign in to sync reading sessions across devices or continue offline privately.'
-                        : 'Cloud backup is not enabled in this build. You can still track sessions offline.',
+                        : 'Your reading sessions stay 100% private and stored locally on this device.',
                   ),
                   const SizedBox(height: 36),
 
                   // Only offer authentication when this build has a supported,
                   // fully configured cloud backend. Guest mode is always available.
                   if (CloudConfig.isEnabled) ...[
-                    ElevatedButton(
+                    FilledButton(
                       onPressed: _onSignInPressed,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: theme.colorScheme.primary,
-                        foregroundColor: theme.colorScheme.onPrimary,
+                      style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        elevation: 0,
                       ),
                       child: const Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -188,7 +175,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       'Cloud sync is not configured in this build. Continue as a guest to keep your sessions on this device.',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.textTheme.bodySmall?.color?.withOpacity(0.7),
+                        color: colors.onSurfaceVariant,
                         height: 1.4,
                       ),
                     ),
@@ -196,36 +183,36 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   ],
 
                   OutlinedButton(
-                    onPressed: _navigateToMainShell,
+                    onPressed: _completeOnboarding,
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: isDark ? Colors.white70 : Colors.black87,
-                      side: BorderSide(color: theme.colorScheme.outline),
+                      foregroundColor: colors.onSurface,
+                      side: BorderSide(color: colors.outlineVariant),
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    child: const Text(
-                      'Skip for now (Continue as Guest)',
-                      style: TextStyle(
+                    child: Text(
+                      CloudConfig.isEnabled
+                          ? 'Skip for now (Continue as Guest)'
+                          : 'Continue as Guest',
+                      style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
-
-                  // Offline reassurance notice
-                  Text(
-                    CloudConfig.isEnabled
-                        ? 'Guest mode is 100% private and stays offline on this device. You can sign in anytime later from Settings.'
-                        : 'Guest mode is 100% private and stays offline on this device. Cloud sync is not configured in this build.',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
-                      height: 1.4,
+                  if (CloudConfig.isEnabled) ...[
+                    const SizedBox(height: 20),
+                    Text(
+                      'Guest mode is 100% private and stays offline on this device. You can sign in anytime later from Settings.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -242,14 +229,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     required String description,
   }) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme;
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF18181B) : const Color(0xFFF4F4F5),
+        color: colors.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: theme.colorScheme.outline.withOpacity(0.5)),
+        border: Border.all(color: colors.outlineVariant),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -257,10 +244,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withOpacity(0.12),
+              color: colors.primary.withOpacity(0.12),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: theme.colorScheme.primary, size: 22),
+            child: Icon(icon, color: colors.primary, size: 22),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -271,14 +258,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   title,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.onSurface,
+                    color: colors.onSurface,
                   ),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   description,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.textTheme.bodySmall?.color?.withOpacity(0.7),
+                    color: colors.onSurfaceVariant,
                     height: 1.35,
                   ),
                 ),

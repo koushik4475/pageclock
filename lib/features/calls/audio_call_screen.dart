@@ -73,13 +73,11 @@ class AudioCallScreen extends StatelessWidget {
                         final isCompactHeight = constraints.maxHeight < 520;
                         final avatarSize = isCompactHeight ? 92.0 : 128.0;
 
-                        return SingleChildScrollView(
+                        return CustomScrollView(
                           physics: const ClampingScrollPhysics(),
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              minHeight: constraints.maxHeight,
-                            ),
-                            child: IntrinsicHeight(
+                          slivers: [
+                            SliverFillRemaining(
+                              hasScrollBody: false,
                               child: Column(
                                 children: [
                                   // Calm top chrome
@@ -205,19 +203,23 @@ class AudioCallScreen extends StatelessWidget {
                                         ),
                                         const SizedBox(width: 8),
                                       ],
-                                      Text(
-                                        ctrl.statusLabel,
-                                        style: TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.w600,
-                                          color: ctrl.isConnected
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.92,
-                                                )
-                                              : CallTheme.mutedText,
-                                          fontFeatures: const [
-                                            FontFeature.tabularFigures(),
-                                          ],
+                                      Flexible(
+                                        child: Text(
+                                          ctrl.statusLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w600,
+                                            color: ctrl.isConnected
+                                                ? Colors.white.withValues(
+                                                    alpha: 0.92,
+                                                  )
+                                                : CallTheme.mutedText,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -370,7 +372,7 @@ class AudioCallScreen extends StatelessWidget {
                                 ],
                               ),
                             ),
-                          ),
+                          ],
                         );
                       },
                     ),
@@ -408,8 +410,8 @@ class _GlassIconPill extends StatelessWidget {
           customBorder: const CircleBorder(),
           onTap: onTap,
           child: SizedBox(
-            width: 40,
-            height: 40,
+            width: 48,
+            height: 48,
             child: Icon(icon, color: Colors.white, size: 24),
           ),
         ),
@@ -581,50 +583,50 @@ class _DockControlButtonState extends State<_DockControlButton> {
         ? Colors.white
         : (widget.active ? CallTheme.bg : Colors.white);
 
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTapUp: (_) => setState(() => _pressed = false),
-      child: AnimatedScale(
-        scale: _pressed ? 0.91 : 1.0,
-        duration: const Duration(milliseconds: 110),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Semantics(
-              button: true,
-              label: widget.label,
-              child: Material(
-                color: bg,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: widget.onTap,
-                  child: SizedBox(
-                    width: size,
-                    height: size,
-                    child: Icon(
-                      widget.icon,
-                      color: fg,
-                      size: widget.destructive ? 26 : 23,
-                    ),
+    return AnimatedScale(
+      scale: _pressed ? 0.91 : 1.0,
+      duration: const Duration(milliseconds: 110),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            button: true,
+            label: widget.label,
+            child: Material(
+              color: bg,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onHighlightChanged: (highlighted) {
+                  if (_pressed != highlighted) {
+                    setState(() => _pressed = highlighted);
+                  }
+                },
+                onTap: widget.onTap,
+                child: SizedBox(
+                  width: size,
+                  height: size,
+                  child: Icon(
+                    widget.icon,
+                    color: fg,
+                    size: widget.destructive ? 26 : 23,
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              widget.label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: widget.destructive
-                    ? const Color(0xFFFCA5A5)
-                    : (widget.active ? Colors.white : Colors.white70),
-              ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: widget.destructive
+                  ? const Color(0xFFFCA5A5)
+                  : (widget.active ? Colors.white : Colors.white70),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

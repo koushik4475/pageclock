@@ -45,7 +45,7 @@ void main() {
         find.text('Cloud sync is not configured in this build. Continue as a guest to keep your sessions on this device.'),
         findsOneWidget,
       );
-      expect(find.text('Skip for now (Continue as Guest)'), findsOneWidget);
+      expect(find.text('Continue as Guest'), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
     testWidgets('OnboardingScreen Skip button sets onboardingCompleted flag to true', (tester) async {
@@ -73,7 +73,7 @@ void main() {
 
       expect(container.read(onboardingCompletedProvider), isFalse);
 
-      final skipButton = find.text('Skip for now (Continue as Guest)');
+      final skipButton = find.text('Continue as Guest');
       expect(skipButton, findsOneWidget);
       await tester.tap(skipButton);
       await tester.pumpAndSettle();

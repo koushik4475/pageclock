@@ -15,23 +15,28 @@ class ContributionHeatmap extends StatelessWidget {
     this.onCellTap,
   });
 
-  Color _getColorForIntensity(int minutes, bool isDark) {
+  Color _getColorForIntensity(
+    int minutes,
+    bool isDark,
+    ColorScheme colorScheme,
+  ) {
     if (minutes <= 0) {
       return isDark ? const Color(0xFF1E1E24) : const Color(0xFFEBEDF0);
     } else if (minutes < 15) {
-      return const Color(0xFF0E4429); // Level 1 (GitHub Dark Emerald)
+      return isDark ? const Color(0xFF0E4429) : const Color(0xFF9BE9A8);
     } else if (minutes < 30) {
-      return const Color(0xFF006D32); // Level 2
+      return isDark ? const Color(0xFF006D32) : const Color(0xFF40C463);
     } else if (minutes < 60) {
-      return const Color(0xFF26A641); // Level 3
+      return isDark ? const Color(0xFF26A641) : const Color(0xFF30A14E);
     } else {
-      return const Color(0xFF39D353); // Level 4 (Highest bright emerald)
+      return isDark ? const Color(0xFF39D353) : const Color(0xFF216E39);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
@@ -68,10 +73,10 @@ class ContributionHeatmap extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF121215) : Colors.white,
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? const Color(0xFF27272A) : const Color(0xFFE4E4E7),
+          color: colorScheme.outline,
           width: 1,
         ),
       ),
@@ -82,33 +87,41 @@ class ContributionHeatmap extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.grid_view_rounded,
-                    size: 16,
-                    color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'CONTRIBUTION GRID',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.2,
-                      color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.grid_view_rounded,
+                      size: 16,
+                      color: colorScheme.onSurfaceVariant,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'CONTRIBUTION GRID',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.2,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               // Intensity Legend
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     'Less',
                     style: TextStyle(
                       fontSize: 10,
-                      color: isDark ? const Color(0xFF71717A) : const Color(0xFFA1A1AA),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -118,7 +131,7 @@ class ContributionHeatmap extends StatelessWidget {
                       height: 10,
                       margin: const EdgeInsets.symmetric(horizontal: 1.5),
                       decoration: BoxDecoration(
-                        color: _getColorForIntensity(lvl, isDark),
+                        color: _getColorForIntensity(lvl, isDark, colorScheme),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     );
@@ -128,7 +141,7 @@ class ContributionHeatmap extends StatelessWidget {
                     'More',
                     style: TextStyle(
                       fontSize: 10,
-                      color: isDark ? const Color(0xFF71717A) : const Color(0xFFA1A1AA),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -160,7 +173,7 @@ class ContributionHeatmap extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 9,
                             fontWeight: FontWeight.w500,
-                            color: isDark ? const Color(0xFF71717A) : const Color(0xFFA1A1AA),
+                            color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       );
@@ -179,15 +192,22 @@ class ContributionHeatmap extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         // Month Header
-                        Container(
+                        SizedBox(
+                          width: 14,
                           height: 14,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            monthText,
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                          child: OverflowBox(
+                            maxWidth: 40,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              monthText,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.visible,
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ),
@@ -219,11 +239,15 @@ class ContributionHeatmap extends StatelessWidget {
                                 decoration: BoxDecoration(
                                   color: isFuture
                                       ? Colors.transparent
-                                      : _getColorForIntensity(minutes, isDark),
+                                      : _getColorForIntensity(
+                                          minutes,
+                                          isDark,
+                                          colorScheme,
+                                        ),
                                   borderRadius: BorderRadius.circular(3),
                                   border: date == today
                                       ? Border.all(
-                                          color: Theme.of(context).colorScheme.primary,
+                                          color: colorScheme.primary,
                                           width: 1.5,
                                         )
                                       : null,

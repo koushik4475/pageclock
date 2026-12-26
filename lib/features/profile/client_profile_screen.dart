@@ -67,17 +67,20 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
             .from('friend_profiles')
             .select('user_id,friend_code,display_name,avatar_url')
             .inFilter('user_id', otherIds);
-        for (final item in result as List) {
-          final p = Map<String, dynamic>.from(item as Map);
-          try {
-            final presence = await client
-                .rpc('friend_presence_view', params: {'other': p['user_id']});
-            if (presence is List && presence.isNotEmpty) {
-              p.addAll(Map<String, dynamic>.from(presence.first as Map));
-            }
-          } catch (_) {}
-          people.add(p);
-        }
+        final resolved = await Future.wait(
+          (result as List).map((item) async {
+            final p = Map<String, dynamic>.from(item as Map);
+            try {
+              final presence = await client
+                  .rpc('friend_presence_view', params: {'other': p['user_id']});
+              if (presence is List && presence.isNotEmpty) {
+                p.addAll(Map<String, dynamic>.from(presence.first as Map));
+              }
+            } catch (_) {}
+            return p;
+          }),
+        );
+        people.addAll(resolved);
       }
       if (mounted) {
         setState(() {
@@ -141,13 +144,18 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
   Widget build(BuildContext context) {
     final authUser = ref.watch(authControllerProvider.select((s) => s.user));
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final bg = isDark ? const Color(0xFF131F24) : theme.scaffoldBackgroundColor;
-    final cardBorder = isDark ? const Color(0xFF37464F) : theme.colorScheme.outline;
-    final muted = isDark ? const Color(0xFF9FB2BC) : theme.colorScheme.onSurfaceVariant;
-    final textPrimary = isDark ? Colors.white : theme.colorScheme.onSurface;
-    const accentBlue = Color(0xFF49C0F8);
-    const heroBlue = Color(0xFF1C75BC);
+    final colorScheme = theme.colorScheme;
+    final bg = theme.scaffoldBackgroundColor;
+    final cardBorder = colorScheme.outline;
+    final muted = colorScheme.onSurfaceVariant;
+    final textPrimary = colorScheme.onSurface;
+    final accentBlue = colorScheme.primary;
+    final heroStart = colorScheme.primary;
+    final heroEnd = Color.alphaBlend(
+      colorScheme.scrim.withOpacity(0.18),
+      colorScheme.primary,
+    );
+    final onHero = colorScheme.onPrimary;
 
     final displayName = (authUser?.displayName?.trim().isNotEmpty == true)
         ? authUser!.displayName!.trim()
@@ -178,48 +186,58 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
     final achievements = [
       _AchievementData(
         title: 'Legendary',
-        subtitle: 'Reach ${ _nextTarget(streaks.currentStreak, [3, 7, 14, 30, 60, 100, 180]) } day streak',
+        subtitle: streaks.currentStreak >= 180
+            ? 'Max tier reached (180+ day streak)'
+            : 'Reach ${_nextTarget(streaks.currentStreak, [3, 7, 14, 30, 60, 100, 180])} day streak',
         current: streaks.currentStreak,
         tiers: const [3, 7, 14, 30, 60, 100, 180],
-        color: const Color(0xFF2B70C9),
+        color: colorScheme.primary,
         icon: Icons.emoji_events_rounded,
-        iconColor: const Color(0xFFFFC800),
+        iconColor: colorScheme.onPrimary,
       ),
       _AchievementData(
         title: 'Challenger',
-        subtitle: 'Focus for ${_nextTarget(totalHours, [1, 5, 10, 25, 50, 100, 250])} total hours',
+        subtitle: totalHours >= 250
+            ? 'Max tier reached (250+ total hours)'
+            : 'Focus for ${_nextTarget(totalHours, [1, 5, 10, 25, 50, 100, 250])} total hours',
         current: totalHours,
         tiers: const [1, 5, 10, 25, 50, 100, 250],
-        color: const Color(0xFFCE82FF),
+        color: colorScheme.secondary,
         icon: Icons.schedule_rounded,
-        iconColor: Colors.white,
+        iconColor: colorScheme.onSecondary,
       ),
       _AchievementData(
         title: 'Wildfire',
-        subtitle: 'Complete ${_nextTarget(completedSessions.length, [5, 10, 25, 50, 100, 250, 500])} focus sessions',
+        subtitle: completedSessions.length >= 500
+            ? 'Max tier reached (500+ focus sessions)'
+            : 'Complete ${_nextTarget(completedSessions.length, [5, 10, 25, 50, 100, 250, 500])} focus sessions',
         current: completedSessions.length,
         tiers: const [5, 10, 25, 50, 100, 250, 500],
-        color: const Color(0xFFFF4B4B),
+        color: colorScheme.error,
         icon: Icons.local_fire_department_rounded,
-        iconColor: const Color(0xFFFFC800),
+        iconColor: colorScheme.onError,
       ),
       _AchievementData(
         title: 'Peak Focus',
-        subtitle: 'Reach ${_nextTarget(streaks.bestStreak, [3, 7, 14, 30, 60, 100, 180])} best streak',
+        subtitle: streaks.bestStreak >= 180
+            ? 'Max tier reached (180+ best streak)'
+            : 'Reach ${_nextTarget(streaks.bestStreak, [3, 7, 14, 30, 60, 100, 180])} best streak',
         current: streaks.bestStreak,
         tiers: const [3, 7, 14, 30, 60, 100, 180],
-        color: const Color(0xFF58CC02),
+        color: colorScheme.tertiary,
         icon: Icons.workspace_premium_rounded,
-        iconColor: Colors.white,
+        iconColor: colorScheme.onTertiary,
       ),
       _AchievementData(
         title: 'Goal Crusher',
-        subtitle: 'Hit daily goal ${_nextTarget(goalHits, [3, 7, 14, 30, 60, 100])} days',
+        subtitle: goalHits >= 100
+            ? 'Max tier reached (100+ goal days)'
+            : 'Hit daily goal ${_nextTarget(goalHits, [3, 7, 14, 30, 60, 100])} days',
         current: goalHits,
         tiers: const [3, 7, 14, 30, 60, 100],
-        color: const Color(0xFF1CB0F6),
+        color: colorScheme.primaryContainer,
         icon: Icons.flag_rounded,
-        iconColor: Colors.white,
+        iconColor: colorScheme.onPrimaryContainer,
       ),
     ];
 
@@ -241,26 +259,27 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                 Container(
                   width: double.infinity,
                   height: 210,
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xFF2166C2), heroBlue],
+                      colors: [heroStart, heroEnd],
                     ),
                   ),
                   child: SafeArea(
                     bottom: false,
                     child: Stack(
                       children: [
-                        Positioned(
-                          left: 8,
-                          top: 6,
-                          child: IconButton(
-                            tooltip: 'Back',
-                            onPressed: () => Navigator.of(context).maybePop(),
-                            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                        if (Navigator.of(context).canPop())
+                          Positioned(
+                            left: 8,
+                            top: 6,
+                            child: IconButton(
+                              tooltip: 'Back',
+                              onPressed: () => Navigator.of(context).maybePop(),
+                              icon: Icon(Icons.arrow_back_rounded, color: onHero),
+                            ),
                           ),
-                        ),
                         Positioned(
                           right: 8,
                           top: 6,
@@ -273,7 +292,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                 widget.onOpenSettings?.call();
                               }
                             },
-                            icon: const Icon(Icons.settings_outlined, color: Colors.white),
+                            icon: Icon(Icons.settings_outlined, color: onHero),
                           ),
                         ),
                         Align(
@@ -285,8 +304,8 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                               height: 112,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: Colors.white.withOpacity(.18),
-                                border: Border.all(color: Colors.white, width: 4),
+                                color: onHero.withOpacity(.18),
+                                border: Border.all(color: onHero, width: 4),
                               ),
                               child: ClipOval(
                                 child: hasAvatar
@@ -300,10 +319,10 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                         errorBuilder: (_, __, ___) => Center(
                                           child: Text(
                                             _initials(displayName),
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 36,
                                               fontWeight: FontWeight.w900,
-                                              color: Colors.white,
+                                              color: onHero,
                                             ),
                                           ),
                                         ),
@@ -311,10 +330,10 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                     : Center(
                                         child: Text(
                                           _initials(displayName),
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 36,
                                             fontWeight: FontWeight.w900,
-                                            color: Colors.white,
+                                            color: onHero,
                                           ),
                                         ),
                                       ),
@@ -339,6 +358,8 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: Text(
                               displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 26,
                                 fontWeight: FontWeight.w900,
@@ -369,6 +390,8 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                       const SizedBox(height: 2),
                       Text(
                         handle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 14, color: muted),
                       ),
                       const SizedBox(height: 6),
@@ -384,7 +407,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                             borderRadius: BorderRadius.circular(6),
                             child: Text(
                               '${_friends.length} Friends',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
                                 color: accentBlue,
@@ -394,7 +417,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           const SizedBox(width: 16),
                           Text(
                             '${completedSessions.length} Sessions',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w800,
                               color: accentBlue,
@@ -408,8 +431,8 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: _openFriends,
-                              icon: const Icon(Icons.person_add_alt_1_rounded, color: accentBlue),
-                              label: const Text(
+                              icon: Icon(Icons.person_add_alt_1_rounded, color: accentBlue),
+                              label: Text(
                                 'ADD FRIENDS',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w900,
@@ -437,7 +460,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            child: const Icon(Icons.ios_share_rounded, color: accentBlue),
+                            child: Icon(Icons.ios_share_rounded, color: accentBlue),
                           ),
                         ],
                       ),
@@ -469,7 +492,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: _StatCard(
                               icon: Icons.local_fire_department_rounded,
-                              iconColor: const Color(0xFFFF9600),
+                              iconColor: colorScheme.error,
                               value: '${streaks.currentStreak}',
                               label: 'Day streak',
                               borderColor: cardBorder,
@@ -481,7 +504,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: _StatCard(
                               icon: Icons.bolt_rounded,
-                              iconColor: const Color(0xFFFFC800),
+                              iconColor: colorScheme.tertiary,
                               value: _formatHours(totalMinutes),
                               label: 'Total focus',
                               borderColor: cardBorder,
@@ -497,10 +520,10 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: _StatCard(
                               icon: Icons.diamond_rounded,
-                              iconColor: const Color(0xFF49C0F8),
+                              iconColor: colorScheme.primary,
                               value: '${streaks.bestStreak}',
                               label: 'Best streak',
-                              badge: streaks.bestStreak > 0 ? 'RECORD' : null,
+                              badge: streaks.bestStreak > 1 ? 'RECORD' : null,
                               borderColor: cardBorder,
                               textColor: textPrimary,
                               mutedColor: muted,
@@ -510,7 +533,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                           Expanded(
                             child: _StatCard(
                               icon: Icons.workspace_premium_rounded,
-                              iconColor: const Color(0xFFFFC800),
+                              iconColor: colorScheme.secondary,
                               value: '${completedSessions.length}',
                               label: 'Sessions',
                               borderColor: cardBorder,
@@ -543,7 +566,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                       ),
                       TextButton(
                         onPressed: _openFriends,
-                        child: const Text(
+                        child: Text(
                           'VIEW ALL',
                           style: TextStyle(
                             fontWeight: FontWeight.w900,
@@ -606,7 +629,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                             children: [
                               CircleAvatar(
                                 radius: 26,
-                                backgroundColor: const Color(0xFFFF9600),
+                                backgroundColor: colorScheme.primaryContainer,
                                 child: validPhoto
                                     ? ClipOval(
                                         child: Image.network(
@@ -618,20 +641,20 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                               WebHtmlElementStrategy.prefer,
                                           errorBuilder: (_, __, ___) => Text(
                                             _initials(name),
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 18,
                                               fontWeight: FontWeight.w900,
-                                              color: Color(0xFF131F24),
+                                              color: colorScheme.onPrimaryContainer,
                                             ),
                                           ),
                                         ),
                                       )
                                     : Text(
                                         _initials(name),
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 18,
                                           fontWeight: FontWeight.w900,
-                                          color: Color(0xFF131F24),
+                                          color: colorScheme.onPrimaryContainer,
                                         ),
                                       ),
                               ),
@@ -652,7 +675,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                     maxLines: 1,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: online ? const Color(0xFF58CC02) : muted,
+                                      color: online ? colorScheme.primary : muted,
                                     ),
                                   ),
                                 ],
@@ -667,7 +690,7 @@ class _ClientProfileScreenState extends ConsumerState<ClientProfileScreen> {
                                   ),
                                   style: FilledButton.styleFrom(
                                     backgroundColor: accentBlue,
-                                    foregroundColor: const Color(0xFF131F24),
+                                    foregroundColor: colorScheme.onPrimary,
                                     padding: EdgeInsets.zero,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(10),
@@ -852,15 +875,15 @@ class _StatCard extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0xFF49C0F8),
+                color: Theme.of(context).colorScheme.primary,
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
                 badge!,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFF131F24),
+                  color: Theme.of(context).colorScheme.onPrimary,
                 ),
               ),
             ),
@@ -904,6 +927,8 @@ class _AchievementData {
     return tiers.last;
   }
 
+  bool get isMaxTier => current >= tiers.last;
+
   double get progress => (current / target).clamp(0.0, 1.0);
 }
 
@@ -922,6 +947,7 @@ class _AchievementRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.all(14),
       child: Row(
@@ -932,13 +958,6 @@ class _AchievementRow extends StatelessWidget {
             decoration: BoxDecoration(
               color: data.color,
               borderRadius: BorderRadius.circular(14),
-              boxShadow: [
-                BoxShadow(
-                  color: data.color.withOpacity(.35),
-                  offset: const Offset(0, 4),
-                  blurRadius: 0,
-                ),
-              ],
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -950,7 +969,7 @@ class _AchievementRow extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w900,
-                    color: Color(0xFF131F24),
+                    color: Colors.white,
                     letterSpacing: 0.4,
                   ),
                 ),
@@ -985,13 +1004,15 @@ class _AchievementRow extends StatelessWidget {
                           value: data.progress,
                           minHeight: 12,
                           backgroundColor: trackColor,
-                          valueColor: const AlwaysStoppedAnimation(Color(0xFFFFC800)),
+                          valueColor: AlwaysStoppedAnimation(colorScheme.primary),
                         ),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Text(
-                      '${data.current}/${data.target}',
+                      data.isMaxTier
+                          ? 'MAX (${data.current})'
+                          : '${data.current}/${data.target}',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w800,

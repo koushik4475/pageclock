@@ -128,13 +128,32 @@ class _CallAvatarStageState extends State<CallAvatarStage>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ripple;
 
+  bool get _showRipples => widget.isRinging || widget.isSpeaking;
+
   @override
   void initState() {
     super.initState();
     _ripple = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
-    )..repeat();
+    );
+    _syncRipple();
+  }
+
+  @override
+  void didUpdateWidget(covariant CallAvatarStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncRipple();
+  }
+
+  void _syncRipple() {
+    if (_showRipples) {
+      if (!_ripple.isAnimating) {
+        _ripple.repeat();
+      }
+    } else if (_ripple.isAnimating) {
+      _ripple.stop();
+    }
   }
 
   @override
@@ -313,7 +332,26 @@ class _VoiceWaveformState extends State<VoiceWaveform>
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 700),
-    )..repeat(reverse: true);
+    );
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant VoiceWaveform oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _syncAnimation();
+    }
+  }
+
+  void _syncAnimation() {
+    if (widget.active) {
+      if (!_ctrl.isAnimating) {
+        _ctrl.repeat(reverse: true);
+      }
+    } else if (_ctrl.isAnimating) {
+      _ctrl.stop();
+    }
   }
 
   @override

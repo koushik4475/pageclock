@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/format/formatters.dart';
 import '../../core/models/reading_session.dart';
+import '../../core/repository/subject_repository.dart';
 import '../../core/settings/app_settings.dart';
 import '../../core/navigation/main_tab_navigation.dart';
 
@@ -76,12 +77,43 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final settings = ref.watch(settingsProvider);
     final weekStartDay = settings.weekStartDay;
+    final allSubjects =
+        ref.watch(allSubjectsProvider).valueOrNull ?? const [];
+
+    Color? parseHexColor(String value) {
+      final normalized = value.trim().replaceFirst('#', '');
+      if (normalized.length != 6 && normalized.length != 8) return null;
+      final parsed = int.tryParse(normalized, radix: 16);
+      if (parsed == null) return null;
+      return normalized.length == 6
+          ? Color(0xFF000000 | parsed)
+          : Color(parsed);
+    }
+
+    final subjectColorById = <String, Color>{};
+    final subjectColorByLowerName = <String, Color>{};
+    for (final subject in allSubjects) {
+      final parsed = parseHexColor(subject.color);
+      if (parsed == null) continue;
+      subjectColorById[subject.id] = parsed;
+      subjectColorByLowerName[subject.name.trim().toLowerCase()] = parsed;
+    }
+
+    Color colorForSession(ReadingSession session) {
+      final id = session.subjectId?.trim();
+      if (id != null && id.isNotEmpty) {
+        final byId = subjectColorById[id];
+        if (byId != null) return byId;
+      }
+      final byName =
+          subjectColorByLowerName[session.subjectName.trim().toLowerCase()];
+      return byName ?? colorScheme.primary;
+    }
 
     // Split entries at local-day boundaries so overnight sessions appear
     // on both dates instead of producing a negative-height block.
@@ -157,7 +189,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           IconButton(
             icon: Icon(
               Icons.settings_outlined,
-              color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+              color: colorScheme.onSurfaceVariant,
             ),
             tooltip: 'Settings',
             onPressed: () {
@@ -187,7 +219,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.2,
-                            color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                            color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ),
@@ -202,7 +234,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                         icon: Icon(
                           Icons.calendar_month_rounded,
                           size: 18,
-                          color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                          color: colorScheme.onSurfaceVariant,
                         ),
                         onPressed: _pickDate,
                       ),
@@ -216,7 +248,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     fontWeight: FontWeight.w800,
                     letterSpacing: 0.5,
                     fontFeatures: const [FontFeature.tabularFigures()],
-                    color: isDark ? Colors.white : const Color(0xFF111827),
+                    color: colorScheme.onSurface,
                   ),
                 ),
               ],
@@ -224,7 +256,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           ),
 
           // Horizontal 7-Day Strip (Sun to Sat)
-          _buildWeekdayStrip(isDark, today, weekStartDay, colorScheme.primary),
+          _buildWeekdayStrip(today, weekStartDay, colorScheme),
           const SizedBox(height: 8),
 
           Divider(
@@ -263,9 +295,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w500,
-                                    color: isDark
-                                        ? const Color(0xFF71717A)
-                                        : const Color(0xFF9CA3AF),
+                                    color: colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ),
@@ -273,9 +303,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             Expanded(
                               child: Container(
                                 height: 1,
-                                color: isDark
-                                    ? colorScheme.outline.withOpacity(.65)
-                                    : colorScheme.outline.withOpacity(.65),
+                                color: colorScheme.outline.withValues(alpha: 0.65),
                               ),
                             ),
                           ],
@@ -286,8 +314,12 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     // Session Time Blocks (split at selected-day boundaries)
                     ...daySegments.map((segment) {
                       final session = segment.session;
-                      final compact = segment.height < 36;
-                      final tiny = segment.height < 12;
+                      final blockColor = colorForSession(session);
+                      final tiny = segment.height < 14;
+                      final compact = segment.height < 30;
+                      final showSubtitle = segment.height >= 46 &&
+                          session.bookTitle != null &&
+                          session.bookTitle!.isNotEmpty;
                       return Positioned(
                         top: segment.top,
                         left: 72 +
@@ -302,50 +334,55 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             key: ValueKey(
                               'calendar-session-${session.id}-${segment.top.toStringAsFixed(3)}',
                             ),
+                            clipBehavior: Clip.hardEdge,
                             padding: EdgeInsets.symmetric(
                               horizontal: compact ? 4 : 8,
-                              vertical: compact ? 0 : 6,
+                              vertical: compact ? 1 : 4,
                             ),
                             decoration: BoxDecoration(
-                              color: colorScheme.primary.withOpacity(0.16),
+                              color: blockColor.withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
-                                color: colorScheme.primary.withOpacity(0.55),
+                                color: blockColor.withValues(alpha: 0.55),
                                 width: 1,
                               ),
                             ),
                             child: tiny
                                 ? null
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        session.subjectName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: compact ? 9 : 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: colorScheme.primary,
-                                        ),
-                                      ),
-                                      if (!compact &&
-                                          session.bookTitle != null &&
-                                          session.bookTitle!.isNotEmpty)
+                                : ClipRect(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                      children: [
                                         Text(
-                                          session.bookTitle!,
+                                          session.subjectName,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 10,
-                                            color: isDark
-                                                ? Colors.white70
-                                                : Colors.black87,
+                                            fontSize: compact ? 10 : 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: blockColor,
                                           ),
                                         ),
-                                    ],
+                                        if (showSubtitle)
+                                          Text(
+                                            session.bookTitle!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                      ],
+                                      ),
+                                    ),
                                   ),
                           ),
                         ),
@@ -439,13 +476,13 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   }
 
   Widget _buildWeekdayStrip(
-    bool isDark,
     DateTime today,
     int weekStartDay,
-    Color accent,
+    ColorScheme colorScheme,
   ) {
-    final daysFromWeekStart = (today.weekday - weekStartDay + 7) % 7;
-    final weekStart = today.subtract(Duration(days: daysFromWeekStart));
+    final accent = colorScheme.primary;
+    final daysFromWeekStart = (_selectedDay.weekday - weekStartDay + 7) % 7;
+    final weekStart = _selectedDay.subtract(Duration(days: daysFromWeekStart));
     final dayLabels = weekStartDay == DateTime.monday
         ? const ['M', 'T', 'W', 'T', 'F', 'S', 'S']
         : const ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -465,13 +502,13 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
           return InkWell(
             onTap: () => setState(() => _selectedDay = DateTime(dayDate.year, dayDate.month, dayDate.day)),
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(14),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: isSelected
                   ? BoxDecoration(
-                      color: accent, // Active day uses the selected theme accent
-                      shape: BoxShape.circle,
+                      color: accent,
+                      borderRadius: BorderRadius.circular(14),
                     )
                   : null,
               child: Column(
@@ -482,8 +519,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: isSelected
-                          ? Colors.white
-                          : (isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A)),
+                          ? colorScheme.onPrimary
+                          : colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -493,10 +530,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                       fontSize: 13,
                       fontWeight: isSelected || isToday ? FontWeight.w800 : FontWeight.w500,
                       color: isSelected
-                          ? Colors.white
-                          : (isToday
-                              ? accent
-                              : (isDark ? Colors.white : const Color(0xFF111827))),
+                          ? colorScheme.onPrimary
+                          : (isToday ? accent : colorScheme.onSurface),
                     ),
                   ),
                 ],
@@ -521,11 +556,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             width: 8,
             height: 8,
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: accent,
               shape: BoxShape.circle,
               boxShadow: [
                 BoxShadow(
-                  color: accent,
+                  color: accent.withValues(alpha: 0.45),
                   blurRadius: 6,
                   spreadRadius: 2,
                 ),
@@ -535,7 +570,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           Expanded(
             child: Container(
               height: 1.5,
-              color: Colors.white.withOpacity(0.85),
+              color: accent.withValues(alpha: 0.85),
             ),
           ),
         ],

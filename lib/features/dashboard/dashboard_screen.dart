@@ -295,6 +295,8 @@ class _DashboardHeader extends StatelessWidget {
               const SizedBox(height: 5),
               Text(
                 DateFormat('EEEE, d MMMM y').format(date),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   color: colors.onSurfaceVariant,
@@ -343,7 +345,7 @@ class _DashboardHeader extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                           constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFFF7A18),
+                            color: colors.primary,
                             borderRadius: BorderRadius.circular(9),
                             border: Border.all(
                               color: colors.surface,
@@ -353,10 +355,10 @@ class _DashboardHeader extends StatelessWidget {
                           alignment: Alignment.center,
                           child: Text(
                             badge > 99 ? '99+' : '$badge',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              color: colors.onPrimary,
                               height: 1.0,
                             ),
                           ),
@@ -483,7 +485,16 @@ class _FocusHeroCard extends StatelessWidget {
         : ((session?.subjectId?.trim().isNotEmpty ?? false)
             ? session!.subjectId!.trim()
             : 'A focused reading session');
-    final glow = colors.primary.withOpacity(isDark ? 0.26 : 0.13);
+    final heroTop = Color.lerp(
+      colors.surface,
+      colors.primary,
+      isDark ? 0.08 : 0.04,
+    )!;
+    final heroBottom = Color.lerp(
+      colors.surface,
+      colors.primary,
+      isDark ? 0.18 : 0.12,
+    )!;
 
     return Container(
       width: double.infinity,
@@ -494,162 +505,141 @@ class _FocusHeroCard extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: isDark
-              ? [const Color(0xFF171E29), const Color(0xFF0B1018)]
-              : [const Color(0xFFFFF7EE), const Color(0xFFFFE4C4)],
+          colors: [heroTop, heroBottom],
         ),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(.16) : const Color(0xFFB86B31).withOpacity(.08),
+            color: isDark
+                ? colors.shadow.withOpacity(.22)
+                : colors.primary.withOpacity(.08),
             blurRadius: 24,
             offset: const Offset(0, 10),
           ),
         ],
       ),
-      child: Stack(
-        children: [
-          Positioned(
-            top: -52,
-            right: -28,
-            child: Container(
-              width: 230,
-              height: 230,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [glow, glow.withOpacity(0)],
-                ),
+                color: colors.primary.withOpacity(.12),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.menu_book_rounded, size: 16, color: colors.primary),
+                  const SizedBox(width: 7),
+                  Text(
+                    hasSession ? 'FOCUS IN PROGRESS' : 'READING & FOCUS',
+                    style: TextStyle(
+                      color: colors.primary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+            const SizedBox(height: 22),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 480;
+                final artworkWidth = constraints.maxWidth < 560 ? 196.0 : 248.0;
+                final artworkHeight = artworkWidth * 0.75;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: colors.primary.withOpacity(.12),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.menu_book_rounded, size: 16, color: colors.primary),
-                          const SizedBox(width: 7),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              timer,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: compact ? 49 : 68,
+                                fontWeight: FontWeight.w800,
+                                height: 1,
+                                letterSpacing: -2.6,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                                color: colors.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
                           Text(
-                            hasSession ? 'FOCUS IN PROGRESS' : 'READING & FOCUS',
+                            hasSession
+                                ? (isRunning ? 'Your session is running' : 'Your session is paused')
+                                : 'Make a little room for what matters.',
                             style: TextStyle(
-                              color: colors.primary,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: colors.onSurface.withOpacity(.82),
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            hasSession ? sessionTitle : '${settings.pomodoroFocusMinutes}-minute focus preset',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.onSurfaceVariant,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const Spacer(),
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      color: colors.primary.withOpacity(.8),
-                      size: 20,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 22),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final compact = constraints.maxWidth < 480;
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                timer,
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontSize: compact ? 49 : 68,
-                                  fontWeight: FontWeight.w800,
-                                  height: 1,
-                                  letterSpacing: -2.6,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                  color: isDark ? const Color(0xFFF8FAFC) : const Color(0xFF111827),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                hasSession
-                                    ? (isRunning ? 'Your session is running' : 'Your session is paused')
-                                    : 'Make a little room for what matters.',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: isDark ? const Color(0xFFB3BECC) : const Color(0xFF5D6571),
-                                ),
-                              ),
-                              const SizedBox(height: 5),
-                              Text(
-                                hasSession ? sessionTitle : '${settings.pomodoroFocusMinutes}-minute focus preset',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isDark ? const Color(0xFF8793A2) : const Color(0xFF737C88),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (!compact) ...[
-                          const SizedBox(width: 16),
-                          ReadingDeskArtwork(
-                            width: 248,
-                            height: 186,
-                            isDark: isDark,
-                          ),
-                        ],
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 22),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: onOpenTimer,
-                      icon: Icon(hasSession ? Icons.open_in_new_rounded : Icons.play_arrow_rounded),
-                      label: Text(hasSession ? 'Return to session' : 'Open Focus Timer'),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-                        backgroundColor: colors.primary,
-                        foregroundColor: colors.onPrimary,
+                    if (!compact) ...[
+                      const SizedBox(width: 16),
+                      ReadingDeskArtwork(
+                        width: artworkWidth,
+                        height: artworkHeight,
+                        isDark: isDark,
+                        colorScheme: colors,
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: onOpenSettings,
-                      icon: const Icon(Icons.settings_outlined),
-                      label: const Text('Settings & Clock Studio'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: colors.onSurface,
-                        side: BorderSide(color: colors.outline),
-                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
-                      ),
-                    ),
+                    ],
                   ],
+                );
+              },
+            ),
+            const SizedBox(height: 22),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                FilledButton.icon(
+                  onPressed: onOpenTimer,
+                  icon: Icon(hasSession ? Icons.open_in_new_rounded : Icons.play_arrow_rounded),
+                  label: Text(hasSession ? 'Return to session' : 'Open Focus Timer'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onOpenSettings,
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Settings & Clock Studio'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: colors.onSurface,
+                    side: BorderSide(color: colors.outline),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -719,9 +709,9 @@ class _TodayProgressCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _MiniInsight(
-                  icon: Icons.menu_book_rounded,
-                  label: 'Focused today',
-                  value: '$todayMinutes min',
+                  icon: Icons.pie_chart_outline_rounded,
+                  label: 'Goal progress',
+                  value: '${(progress * 100).round()}%',
                   colors: colors,
                 ),
                 const SizedBox(height: 14),
@@ -754,8 +744,7 @@ class _MomentumCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final hours = weeklyMinutes ~/ 60;
-    final minutes = weeklyMinutes % 60;
+    final dailyAverage = (weeklyMinutes / 7).round();
     return _DashboardPanel(
       title: 'Your reading rhythm',
       child: Column(
@@ -791,7 +780,9 @@ class _MomentumCard extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'This week: ${hours}h ${minutes}m focused',
+                    dailyAverage == 0
+                        ? 'Daily pace: no sessions logged yet'
+                        : 'Daily pace: $dailyAverage min / day',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -835,52 +826,51 @@ class _WeeklyActivityCard extends StatelessWidget {
       child: totalMinutes == 0
           ? Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
               decoration: BoxDecoration(
                 color: colors.primary.withOpacity(.055),
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: colors.outline.withOpacity(.55)),
               ),
-              child: Column(
+              child: Row(
                 children: [
                   Container(
-                    width: 54,
-                    height: 54,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
                       color: colors.primary.withOpacity(.12),
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(13),
                     ),
                     child: Icon(
                       Icons.auto_graph_rounded,
                       color: colors.primary,
-                      size: 26,
+                      size: 22,
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Your weekly rhythm starts here',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: colors.onSurface,
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Your weekly rhythm starts here',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Daily focus bars will chart here once you complete a session.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    'Start a focus session and your real reading activity will appear here.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.4,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    onPressed: onOpenTimer,
-                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                    label: const Text('Open Focus Timer'),
                   ),
                 ],
               ),
@@ -893,31 +883,36 @@ class _WeeklyActivityCard extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
                 ),
                 const SizedBox(height: 18),
-                SizedBox(
-                  height: 132,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 132),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: days.map((day) {
                       final ratio = day.minutes / maxMinutes;
                       final barHeight = day.minutes == 0
                           ? 4.0
-                          : (ratio * 88).clamp(8.0, 88.0).toDouble();
+                          : (ratio * 84).clamp(8.0, 84.0).toDouble();
                       final isToday = DateUtils.isSameDay(day.date, DateTime.now());
                       return Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
-                              Text(
-                                day.minutes == 0 ? '—' : '${day.minutes}m',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: colors.onSurfaceVariant,
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  day.minutes == 0 ? '—' : '${day.minutes}m',
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 7),
+                              const SizedBox(height: 6),
                               Container(
                                 height: barHeight,
                                 decoration: BoxDecoration(
@@ -934,13 +929,17 @@ class _WeeklyActivityCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 8),
-                              Text(
-                                DateFormat('E').format(day.date),
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: isToday ? FontWeight.w800 : FontWeight.w500,
-                                  color: isToday ? colors.primary : colors.onSurfaceVariant,
+                              const SizedBox(height: 7),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  DateFormat('E').format(day.date),
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: isToday ? FontWeight.w800 : FontWeight.w500,
+                                    color: isToday ? colors.primary : colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1020,7 +1019,7 @@ class _RecentSessionsCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    'Start a focus session and your real activity will appear here.',
+                    'Finished sessions will be listed here with their duration and timestamp.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
                   ),
@@ -1062,31 +1061,60 @@ class _QuickActionsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final actions = [
+      (
+        icon: Icons.play_circle_outline_rounded,
+        label: 'Focus timer',
+        index: 1,
+      ),
+      (
+        icon: Icons.calendar_month_rounded,
+        label: 'Calendar',
+        index: 2,
+      ),
+      (
+        icon: Icons.bar_chart_rounded,
+        label: 'Reports',
+        index: 3,
+      ),
+    ];
+
     return _DashboardPanel(
       title: 'Quick actions',
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          _QuickAction(
-            icon: Icons.play_circle_outline_rounded,
-            label: 'Focus timer',
-            onTap: () => onNavigate(1),
-            colors: colors,
-          ),
-          _QuickAction(
-            icon: Icons.calendar_month_rounded,
-            label: 'Calendar',
-            onTap: () => onNavigate(2),
-            colors: colors,
-          ),
-          _QuickAction(
-            icon: Icons.bar_chart_rounded,
-            label: 'Reports',
-            onTap: () => onNavigate(3),
-            colors: colors,
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= 380) {
+            return Row(
+              children: [
+                for (var i = 0; i < actions.length; i++) ...[
+                  Expanded(
+                    child: _QuickAction(
+                      icon: actions[i].icon,
+                      label: actions[i].label,
+                      onTap: () => onNavigate(actions[i].index),
+                      colors: colors,
+                    ),
+                  ),
+                  if (i != actions.length - 1) const SizedBox(width: 10),
+                ],
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < actions.length; i++) ...[
+                _QuickAction(
+                  icon: actions[i].icon,
+                  label: actions[i].label,
+                  onTap: () => onNavigate(actions[i].index),
+                  colors: colors,
+                ),
+                if (i != actions.length - 1) const SizedBox(height: 8),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1115,9 +1143,9 @@ class _DashboardPanel extends StatelessWidget {
         border: Border.all(color: colors.outline.withOpacity(.75)),
         boxShadow: [
           BoxShadow(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.black.withOpacity(.08)
-                : const Color(0xFF8D6444).withOpacity(.035),
+            color: colors.shadow.withOpacity(
+              Theme.of(context).brightness == Brightness.dark ? .14 : .05,
+            ),
             blurRadius: 20,
             offset: const Offset(0, 5),
           ),
@@ -1327,35 +1355,31 @@ class _QuickAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minWidth: 110, maxWidth: 180),
-      child: Material(
-        color: colors.primary.withOpacity(.08),
+    return Material(
+      color: colors.primary.withOpacity(.08),
+      borderRadius: BorderRadius.circular(15),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(15),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(15),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, color: colors.primary, size: 19),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: colors.onSurface,
-                    ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          child: Row(
+            children: [
+              Icon(icon, color: colors.primary, size: 19),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: colors.onSurface,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

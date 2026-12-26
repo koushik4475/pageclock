@@ -96,7 +96,15 @@ class _SubjectManagementScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Subjects & Projects'),
+        title: Text(
+          'Subjects',
+          style: TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+            color: colors.onSurface,
+          ),
+        ),
         actions: [
           IconButton(
             key: const ValueKey('create-subject'),
@@ -145,21 +153,6 @@ class _SubjectManagementScreenState
                             ),
                       ),
                       const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          _CountPill(
-                            label: 'Active',
-                            count: activeCount,
-                            color: colors.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          _CountPill(
-                            label: 'Archived',
-                            count: archivedCount,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
                       if (repository.storageIssue != null) ...[
                         const SizedBox(height: 16),
                         Container(
@@ -194,16 +187,16 @@ class _SubjectManagementScreenState
                       ],
                       const SizedBox(height: 20),
                       SegmentedButton<bool>(
-                        segments: const [
+                        segments: [
                           ButtonSegment<bool>(
                             value: false,
-                            label: Text('Active'),
-                            icon: Icon(Icons.menu_book_outlined),
+                            label: Text('Active ($activeCount)'),
+                            icon: const Icon(Icons.menu_book_outlined),
                           ),
                           ButtonSegment<bool>(
                             value: true,
-                            label: Text('Archived'),
-                            icon: Icon(Icons.archive_outlined),
+                            label: Text('Archived ($archivedCount)'),
+                            icon: const Icon(Icons.archive_outlined),
                           ),
                         ],
                         selected: {_showArchived},
@@ -474,19 +467,54 @@ class _SubjectEditorDialogState extends State<_SubjectEditorDialog> {
               ),
               const SizedBox(height: 10),
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: widget.palette.entries.map((entry) {
-                  return ChoiceChip(
-                    label: Text(entry.key),
-                    selected: _selectedColor == entry.value,
-                    onSelected: (_) =>
-                        setState(() => _selectedColor = entry.value),
-                    avatar: CircleAvatar(
-                      radius: 7,
-                      backgroundColor: _parseColor(
-                        entry.value,
-                        Theme.of(context).colorScheme.primary,
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  ...widget.palette.entries,
+                  if (widget.existing != null &&
+                      !widget.palette.values.any(
+                        (v) =>
+                            v.toUpperCase() ==
+                            widget.existing!.color.toUpperCase(),
+                      ))
+                    MapEntry('Custom', widget.existing!.color),
+                ].map((entry) {
+                  final swatchColor = _parseColor(
+                    entry.value,
+                    Theme.of(context).colorScheme.primary,
+                  );
+                  final isSelected =
+                      _selectedColor.toUpperCase() == entry.value.toUpperCase();
+                  final checkColor = swatchColor.computeLuminance() > 0.5
+                      ? Colors.black
+                      : Colors.white;
+                  return Tooltip(
+                    message: entry.key,
+                    child: InkWell(
+                      onTap: () =>
+                          setState(() => _selectedColor = entry.value),
+                      customBorder: const CircleBorder(),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: swatchColor,
+                          shape: BoxShape.circle,
+                          border: isSelected
+                              ? Border.all(
+                                  color:
+                                      Theme.of(context).colorScheme.onSurface,
+                                  width: 2.5,
+                                )
+                              : null,
+                        ),
+                        child: isSelected
+                            ? Icon(
+                                Icons.check_rounded,
+                                size: 18,
+                                color: checkColor,
+                              )
+                            : null,
                       ),
                     ),
                   );
@@ -506,37 +534,6 @@ class _SubjectEditorDialogState extends State<_SubjectEditorDialog> {
           child: const Text('Save subject'),
         ),
       ],
-    );
-  }
-}
-
-class _CountPill extends StatelessWidget {
-  const _CountPill({
-    required this.label,
-    required this.count,
-    required this.color,
-  });
-
-  final String label;
-  final int count;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        '$label · $count',
-        style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
     );
   }
 }

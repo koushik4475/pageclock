@@ -110,7 +110,6 @@ class PageClockApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final themeMode = ref.watch(themeModeProvider);
     final appThemeId = ref.watch(appThemeIdProvider);
     final selectedTheme = appThemeDataFor(appThemeId);
     final onboardingCompleted = ref.watch(onboardingCompletedProvider);
@@ -124,7 +123,6 @@ class PageClockApp extends ConsumerWidget {
       navigatorKey: pageClockNavigatorKey,
       title: 'PageClock',
       debugShowCheckedModeBanner: false,
-      themeMode: themeMode,
       theme: selectedTheme,
       darkTheme: selectedTheme,
       builder: (context, child) => IncomingCallListener(
@@ -208,6 +206,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
@@ -224,8 +223,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                     shape: BoxShape.circle,
                     gradient: RadialGradient(
                       colors: [
-                        Colors.white.withOpacity(0.04 * _glowPulse.value),
-                        const Color(0xFFE4E4E7).withOpacity(0.015 * _glowPulse.value),
+                        colorScheme.primary.withOpacity(0.08 * _glowPulse.value),
+                        colorScheme.primary.withOpacity(0.02 * _glowPulse.value),
                         Colors.transparent,
                       ],
                       stops: const [0.0, 0.6, 1.0],
@@ -250,15 +249,15 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                           width: 76,
                           height: 76,
                           decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.surface,
+                            color: colorScheme.surface,
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
-                              color: Theme.of(context).colorScheme.outline,
+                              color: colorScheme.outline,
                               width: 1.2,
                             ),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withOpacity(0.4),
+                                color: colorScheme.shadow.withOpacity(0.16),
                                 blurRadius: 24,
                                 offset: const Offset(0, 10),
                               ),
@@ -267,8 +266,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                           child: Center(
                             child: PageClockBrandMark(
                               size: 58,
-                              inkColor: Theme.of(context).colorScheme.onSurface,
-                              accentColor: Theme.of(context).colorScheme.primary,
+                              inkColor: colorScheme.onSurface,
+                              accentColor: colorScheme.primary,
                             ),
                           ),
                         ),
@@ -276,7 +275,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                         Text(
                           'PageClock',
                           style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurface,
+                            color: colorScheme.onSurface,
                             fontSize: 22,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -0.5,
@@ -286,10 +285,10 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                         Text(
                           'READ · FOCUS · TRACK',
                           style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            letterSpacing: 0.3,
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.2,
                           ),
                         ),
                       ],
@@ -409,19 +408,70 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         ref.read(syncCoordinatorProvider.notifier).sync();
       }
     });
-    final currentIndex = ref.watch(mainTabNavigationIndexProvider);
+    final currentTab = MainTab.fromIndex(ref.watch(mainTabNavigationIndexProvider));
     final sessionsAsync = ref.watch(sessionsStreamProvider);
     final sessions = sessionsAsync.value ?? const <ReadingSession>[];
     final settings = ref.watch(settingsProvider);
     final stopwatchState = ref.watch(stopwatchProvider);
     final authUser = ref.watch(authControllerProvider.select((state) => state.user));
+    final friendUnreadCount = authUser != null
+        ? ref.watch(friendUnreadProvider).totalBadgeCount
+        : 0;
     final colors = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 1120;
     final isTablet = width >= 720 && width < 1120;
 
-    void navigate(int index) {
-      ref.read(mainTabNavigationIndexProvider.notifier).state = index;
+    void navigateToTab(MainTab tab) {
+      ref.read(mainTabNavigationIndexProvider.notifier).state = tab.index;
+    }
+
+    void openInbox() {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const ClientInbox()),
+      );
+    }
+
+    void openFriends() {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const FriendsScreen()),
+      );
+    }
+
+    void openSocialSheet() {
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.notifications_outlined),
+                title: const Text('Notifications'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  openInbox();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.people_outline),
+                title: const Text('Friends & chat'),
+                trailing: friendUnreadCount > 0
+                    ? _UnreadBadge(count: friendUnreadCount, colors: colors)
+                    : null,
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  openFriends();
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      );
     }
 
     void openProfile() {
@@ -434,7 +484,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
               settings: settings,
               onOpenSettings: () {
                 Navigator.of(context).pop();
-                navigate(4);
+                navigateToTab(MainTab.settings);
               },
             ),
           ),
@@ -461,7 +511,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         sessions: sessions,
         settings: settings,
         stopwatchState: stopwatchState,
-        onNavigate: navigate,
+        onNavigate: (index) => navigateToTab(MainTab.fromIndex(index)),
         onToggleTheme: toggleTheme,
         currentUser: authUser,
         onOpenProfile: openProfile,
@@ -471,7 +521,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       ReportsScreen(sessions: sessions),
       const TogglSettingsScreen(),
     ];
-    final selectedIndex = currentIndex.clamp(0, screens.length - 1).toInt();
+    final selectedIndex = currentTab.index;
     final pageStack = FriendMessageNotifier(
       child: IndexedStack(index: selectedIndex, children: screens),
     );
@@ -544,71 +594,57 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                     ),
                   ),
                   const SizedBox(height: 14),
-                  _buildSidebarItem(0, 'Dashboard', Icons.space_dashboard_rounded, selectedIndex, colors, () => navigate(0)),
-                  _buildSidebarItem(1, 'Timer', Icons.timer_outlined, selectedIndex, colors, () => navigate(1)),
+                  _buildSidebarItem(
+                    MainTab.dashboard.label,
+                    MainTab.dashboard.selectedIcon,
+                    currentTab == MainTab.dashboard,
+                    colors,
+                    () => navigateToTab(MainTab.dashboard),
+                  ),
+                  _buildSidebarItem(
+                    MainTab.timer.label,
+                    MainTab.timer.icon,
+                    currentTab == MainTab.timer,
+                    colors,
+                    () => navigateToTab(MainTab.timer),
+                  ),
                   if (authUser != null)
                     _buildSidebarItem(
-                      -1,
                       'Notifications',
                       Icons.notifications_outlined,
-                      selectedIndex,
+                      false,
                       colors,
-                      () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox())),
+                      openInbox,
                     ),
-                  _buildSidebarItem(2, 'Calendar', Icons.calendar_month_outlined, selectedIndex, colors, () => navigate(2)),
-                  _buildSidebarItem(3, 'Reports', Icons.insights_outlined, selectedIndex, colors, () => navigate(3)),
+                  _buildSidebarItem(
+                    MainTab.calendar.label,
+                    MainTab.calendar.icon,
+                    currentTab == MainTab.calendar,
+                    colors,
+                    () => navigateToTab(MainTab.calendar),
+                  ),
+                  _buildSidebarItem(
+                    MainTab.reports.label,
+                    MainTab.reports.icon,
+                    currentTab == MainTab.reports,
+                    colors,
+                    () => navigateToTab(MainTab.reports),
+                  ),
                   if (authUser != null)
                     _buildSidebarItem(
-                      -2,
                       'Friends & chat',
                       Icons.people_outline,
-                      selectedIndex,
+                      false,
                       colors,
-                      () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FriendsScreen())),
-                      badgeCount: ref.watch(friendUnreadProvider).totalBadgeCount,
+                      openFriends,
+                      badgeCount: friendUnreadCount,
                     ),
-                  _buildSidebarItem(4, 'Settings', Icons.settings_outlined, selectedIndex, colors, () => navigate(4)),
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: colors.primary.withOpacity(.08),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: colors.primary.withOpacity(.16)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.auto_awesome_rounded, size: 18, color: colors.primary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'A little progress, daily.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: colors.onSurface,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                (kIsWeb && ref.watch(accountScopeProvider).isUser)
-                                    ? 'Your sessions sync securely with your account.'
-                                    : 'Your sessions stay private and on this device.',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  height: 1.4,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                  _buildSidebarItem(
+                    MainTab.settings.label,
+                    MainTab.settings.icon,
+                    currentTab == MainTab.settings,
+                    colors,
+                    () => navigateToTab(MainTab.settings),
                   ),
                 ],
               ),
@@ -633,7 +669,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
           children: [
             NavigationRail(
               selectedIndex: selectedIndex,
-              onDestinationSelected: navigate,
+              onDestinationSelected: (index) => navigateToTab(MainTab.fromIndex(index)),
               labelType: NavigationRailLabelType.selected,
               minWidth: 78,
               backgroundColor: colors.surface,
@@ -656,13 +692,55 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                   accentColor: colors.primary,
                 ),
               ),
-              destinations: const [
-                NavigationRailDestination(icon: Icon(Icons.space_dashboard_outlined), selectedIcon: Icon(Icons.space_dashboard_rounded), label: Text('Home')),
-                NavigationRailDestination(icon: Icon(Icons.timer_outlined), selectedIcon: Icon(Icons.timer_rounded), label: Text('Timer')),
-                NavigationRailDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month_rounded), label: Text('Calendar')),
-                NavigationRailDestination(icon: Icon(Icons.insights_outlined), selectedIcon: Icon(Icons.insights_rounded), label: Text('Reports')),
-                NavigationRailDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: Text('Settings')),
-              ],
+              trailing: authUser == null
+                  ? null
+                  : Expanded(
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Notifications',
+                                onPressed: openInbox,
+                                icon: Icon(
+                                  Icons.notifications_outlined,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              IconButton(
+                                tooltip: 'Friends & chat',
+                                onPressed: openFriends,
+                                icon: Badge(
+                                  isLabelVisible: friendUnreadCount > 0,
+                                  backgroundColor: colors.primary,
+                                  textColor: colors.onPrimary,
+                                  label: Text(
+                                    friendUnreadCount > 99 ? '99+' : '$friendUnreadCount',
+                                  ),
+                                  child: Icon(
+                                    Icons.people_outline,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+              destinations: MainTab.values
+                  .map(
+                    (tab) => NavigationRailDestination(
+                      icon: Icon(tab.icon),
+                      selectedIcon: Icon(tab.selectedIcon),
+                      label: Text(tab.label),
+                    ),
+                  )
+                  .toList(),
             ),
             VerticalDivider(width: 1, color: colors.outline.withOpacity(.75)),
             Expanded(
@@ -678,37 +756,59 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       );
     }
 
+    final mobileDestinations = [
+      ...MainTab.values.map(
+        (tab) => NavigationDestination(
+          icon: Icon(tab.icon),
+          selectedIcon: Icon(tab.selectedIcon),
+          label: tab.label,
+        ),
+      ),
+      if (authUser != null)
+        NavigationDestination(
+          icon: Badge(
+            isLabelVisible: friendUnreadCount > 0,
+            backgroundColor: colors.primary,
+            textColor: colors.onPrimary,
+            label: Text(friendUnreadCount > 99 ? '99+' : '$friendUnreadCount'),
+            child: const Icon(Icons.people_outline),
+          ),
+          selectedIcon: const Icon(Icons.people_rounded),
+          label: 'Social',
+        ),
+    ];
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: pageStack,
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
-        onDestinationSelected: navigate,
+        onDestinationSelected: (index) {
+          if (authUser != null && index == MainTab.values.length) {
+            openSocialSheet();
+            return;
+          }
+          navigateToTab(MainTab.fromIndex(index));
+        },
         height: 72,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        labelBehavior: authUser != null
+            ? NavigationDestinationLabelBehavior.onlyShowSelected
+            : NavigationDestinationLabelBehavior.alwaysShow,
         backgroundColor: colors.surface,
         indicatorColor: colors.primary.withOpacity(.13),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.space_dashboard_outlined), selectedIcon: Icon(Icons.space_dashboard_rounded), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.timer_outlined), selectedIcon: Icon(Icons.timer_rounded), label: 'Timer'),
-          NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month_rounded), label: 'Calendar'),
-          NavigationDestination(icon: Icon(Icons.insights_outlined), selectedIcon: Icon(Icons.insights_rounded), label: 'Reports'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: 'Settings'),
-        ],
+        destinations: mobileDestinations,
       ),
     );
   }
 
   Widget _buildSidebarItem(
-    int index,
     String title,
     IconData icon,
-    int currentIndex,
+    bool selected,
     ColorScheme colors,
     VoidCallback onTap, {
     int badgeCount = 0,
   }) {
-    final selected = currentIndex == index;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
@@ -741,29 +841,40 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                       ),
                     ),
                   ),
-                  if (badgeCount > 0)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      constraints: const BoxConstraints(minWidth: 20),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFF7A18),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        badgeCount > 99 ? '99+' : '$badgeCount',
-                        style: const TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                          height: 1.1,
-                        ),
-                      ),
-                    ),
+                  if (badgeCount > 0) _UnreadBadge(count: badgeCount, colors: colors),
                 ],
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UnreadBadge extends StatelessWidget {
+  final int count;
+  final ColorScheme colors;
+
+  const _UnreadBadge({required this.count, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      constraints: const BoxConstraints(minWidth: 20),
+      decoration: BoxDecoration(
+        color: colors.primary,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        count > 99 ? '99+' : '$count',
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+          color: colors.onPrimary,
+          height: 1.1,
         ),
       ),
     );

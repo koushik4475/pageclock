@@ -17,9 +17,13 @@ class AppColors {
 
   // PageClock signature identity: warm cream, charcoal and focus orange.
   static const pageClockCream = Color(0xFFFFF4E6);
+  static const pageClockSurface = Color(0xFFFFFAF3);
   static const pageClockInk = Color(0xFF111827);
+  static const pageClockTextMuted = Color(0xFF586174);
   static const pageClockOrange = Color(0xFFF97316);
+  static const pageClockSecondary = Color(0xFFC45A0E);
   static const pageClockBeige = Color(0xFFE6D5C0);
+  static const pageClockRingTrack = Color(0xFFF1E5D6);
 
   // Light Mode Tokens
   static const bgLight = Color(0xFFFBFBFB);

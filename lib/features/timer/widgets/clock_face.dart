@@ -102,14 +102,18 @@ class ClockFaceView extends StatelessWidget {
 
     final background = classic ? palette.background : switch (styleId) {
       'lcd' => const Color(0xFFB6C58A),
-      'gradient' => const Color(0xFF101A36),
-      'neon' => const Color(0xFF130B25),
+      'gradient' => isDark ? const Color(0xFF0F172A) : const Color(0xFFEEF2FF),
+      'neon' => isDark ? const Color(0xFF0D0F17) : const Color(0xFFF4F5FA),
+      'analog' => isDark ? const Color(0xFF14161C) : const Color(0xFFF6F5F0),
       'editorial' => isDark ? const Color(0xFF25231F) : const Color(0xFFF0EBDD),
       'terminal' || 'binary' => const Color(0xFF050A08),
       _ => const Color(0xFF08090D),
     };
     final foreground = classic ? palette.foreground : switch (styleId) {
       'lcd' => const Color(0xFF17220E),
+      'gradient' => isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A),
+      'neon' => isDark ? Colors.white : const Color(0xFF12141C),
+      'analog' => isDark ? const Color(0xFFF4F4F5) : const Color(0xFF18181B),
       'editorial' => isDark ? const Color(0xFFF0EBDD) : const Color(0xFF202020),
       'terminal' || 'binary' => const Color(0xFF63F5A5),
       'nixie' => const Color(0xFFFFA34A),
@@ -244,17 +248,29 @@ class ClockFaceView extends StatelessWidget {
       );
     } else {
       final glow = styleId == 'nixie' || styleId == 'neon';
-      face = Text(
-        displayTime,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: styleId == 'dot_matrix' ? accentColor : foreground,
-          fontSize: compact ? 25 : 76,
-          fontWeight: FontWeight.w800,
-          fontFamily: styleId == 'terminal' || styleId == 'lcd' || styleId == 'dot_matrix' ? 'monospace' : null,
-          letterSpacing: styleId == 'dot_matrix' ? (compact ? 1 : 7) : (compact ? -1 : -4),
-          fontFeatures: const [FontFeature.tabularFigures()],
-          shadows: glow ? [Shadow(color: accentColor, blurRadius: compact ? 7 : 28)] : null,
+      face = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          displayTime,
+          maxLines: 1,
+          softWrap: false,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: styleId == 'dot_matrix' ? accentColor : foreground,
+            fontSize: compact ? 25 : 76,
+            fontWeight: FontWeight.w800,
+            fontFamily: styleId == 'terminal' || styleId == 'lcd' || styleId == 'dot_matrix' ? 'monospace' : null,
+            letterSpacing: styleId == 'dot_matrix' ? (compact ? 1 : 7) : (compact ? -1 : -3),
+            fontFeatures: const [FontFeature.tabularFigures()],
+            shadows: glow
+                ? [
+                    Shadow(
+                      color: accentColor.withOpacity(isDark ? 0.55 : 0.25),
+                      blurRadius: compact ? 3 : 10,
+                    ),
+                  ]
+                : null,
+          ),
         ),
       );
     }
@@ -263,28 +279,28 @@ class ClockFaceView extends StatelessWidget {
       width: double.infinity,
       padding: EdgeInsets.all(compact ? 6 : 20),
       decoration: BoxDecoration(
-        color: styleId == 'gradient' || styleId == 'neon' ? null : background,
+        color: styleId == 'gradient' ? null : background,
         gradient: styleId == 'gradient'
-            ? const LinearGradient(
-                colors: [Color(0xFF111C3D), Color(0xFF39235E), Color(0xFF0C4B5A)],
+            ? LinearGradient(
+                colors: isDark
+                    ? const [Color(0xFF0F172A), Color(0xFF1E293B), Color(0xFF134E4A)]
+                    : const [Color(0xFFEEF2FF), Color(0xFFE0E7FF), Color(0xFFD1FAE5)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               )
-            : styleId == 'neon'
-                ? const LinearGradient(
-                    colors: [Color(0xFF1C0B32), Color(0xFF070A18)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  )
-                : null,
+            : null,
         borderRadius: BorderRadius.circular(compact ? 10 : 28),
-        border: Border.all(color: foreground.withOpacity(.16)),
+        border: Border.all(
+          color: styleId == 'neon'
+              ? accentColor.withOpacity(isDark ? 0.45 : 0.35)
+              : foreground.withOpacity(.16),
+        ),
         boxShadow: styleId == 'mac_flip' || styleId == 'nixie'
             ? [
                 BoxShadow(
-                  color: Colors.black.withOpacity(.35),
-                  blurRadius: compact ? 6 : 28,
-                  offset: Offset(0, compact ? 2 : 12),
+                  color: Colors.black.withOpacity(.28),
+                  blurRadius: compact ? 6 : 20,
+                  offset: Offset(0, compact ? 2 : 10),
                 ),
               ]
             : null,
@@ -305,20 +321,29 @@ class ClockFaceView extends StatelessWidget {
             ),
           if (badge != null && !compact) const SizedBox(height: 12),
           if (styleId == 'dot_matrix')
-            Wrap(
-              alignment: WrapAlignment.center,
-              children: displayTime.split('').map((character) {
-                return Text(
-                  character,
-                  style: TextStyle(
-                    color: accentColor,
-                    fontSize: compact ? 24 : 76,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.w900,
-                    shadows: [Shadow(color: accentColor, blurRadius: compact ? 3 : 12)],
-                  ),
-                );
-              }).toList(),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: displayTime.split('').map((character) {
+                  return Text(
+                    character,
+                    style: TextStyle(
+                      color: accentColor,
+                      fontSize: compact ? 24 : 76,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w900,
+                      shadows: [
+                        Shadow(
+                          color: accentColor.withOpacity(0.45),
+                          blurRadius: compact ? 2 : 6,
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
             )
           else
             face,
@@ -362,13 +387,21 @@ class ClockFaceView extends StatelessWidget {
     child: Stack(
       alignment: Alignment.center,
       children: [
-        Text(
-          value,
-          style: TextStyle(
-            color: foreground,
-            fontSize: compact ? 28 : 104,
-            fontWeight: FontWeight.w800,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 10),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: foreground,
+                fontSize: compact ? 28 : 104,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
         ),
         Positioned(
@@ -481,8 +514,8 @@ class _ClassicAnalogClockPainter extends CustomPainter {
     if (isRegulator) {
       canvas.drawCircle(
         center,
-        radius * 1.02,
-        Paint()..color = bezel..style = PaintingStyle.stroke..strokeWidth = radius * .085,
+        radius * .985,
+        Paint()..color = bezel..style = PaintingStyle.stroke..strokeWidth = radius * .065,
       );
     } else {
       canvas.drawCircle(
@@ -595,6 +628,8 @@ class _ClassicAnalogClockPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ClassicAnalogClockPainter old) =>
+      old.date.hour != date.hour ||
+      old.date.minute != date.minute ||
       old.date.second != date.second ||
       old.styleId != styleId ||
       old.foreground != foreground ||
@@ -656,6 +691,8 @@ class _AnalogClockPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AnalogClockPainter old) =>
+      old.date.hour != date.hour ||
+      old.date.minute != date.minute ||
       old.date.second != date.second ||
       old.foreground != foreground ||
       old.accent != accent;

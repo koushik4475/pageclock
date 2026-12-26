@@ -63,7 +63,7 @@ void main() {
       'Reading',
     );
     await tester.pump();
-    await tester.tap(find.text('Teal'));
+    await tester.tap(find.byTooltip('Teal'));
     await tester.pump();
     await tester.ensureVisible(find.text('Save subject'));
     await tester.tap(find.text('Save subject'));
@@ -113,7 +113,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No subjects yet'), findsOneWidget);
 
-    await tester.tap(find.text('Archived'));
+    await tester.tap(find.text('Archived (1)'));
     await tester.pumpAndSettle();
     expect(find.text('Deep Reading'), findsOneWidget);
 
@@ -121,7 +121,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Nothing archived yet'), findsOneWidget);
 
-    await tester.tap(find.text('Active'));
+    await tester.tap(find.text('Active (1)'));
     await tester.pumpAndSettle();
     expect(find.text('Deep Reading'), findsOneWidget);
   });

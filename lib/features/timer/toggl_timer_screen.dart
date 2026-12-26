@@ -109,173 +109,31 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     super.dispose();
   }
 
-  void _showAddEntryModal(BuildContext context, List<String> availableProjects) {
-    final accent = Theme.of(context).colorScheme.primary;
-    final descCtrl = TextEditingController();
-    final minsCtrl = TextEditingController(text: '30');
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    String selectedProj = ref.read(focusSelectedProjectProvider);
-    if (!availableProjects.contains(selectedProj)) selectedProj = 'General Focus';
-
-    showModalBottomSheet(
+  Future<void> _showAddEntryModal(
+    BuildContext context,
+    List<String> availableProjects,
+  ) async {
+    final result = await showModalBottomSheet<({int mins, String project})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Add Time Entry',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: isDark ? Colors.white : Colors.black87,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: descCtrl,
-                    autofocus: true,
-                    style: TextStyle(color: isDark ? Colors.white : Colors.black87),
-                    decoration: InputDecoration(
-                      labelText: 'Description',
-                      hintText: 'What did you work on?',
-                      labelStyle: TextStyle(color: isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant),
-                      filled: true,
-                      fillColor: isDark ? Theme.of(context).colorScheme.surface : const Color(0xFFF3F4F6),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: minsCtrl,
-                    keyboardType: TextInputType.number,
-                    style: TextStyle(color: isDark ? Colors.white : Colors.black87),
-                    decoration: InputDecoration(
-                      labelText: 'Duration (minutes)',
-                      labelStyle: TextStyle(color: isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant),
-                      filled: true,
-                      fillColor: isDark ? Theme.of(context).colorScheme.surface : const Color(0xFFF3F4F6),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'PROJECT',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.0,
-                      color: isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: availableProjects.map((proj) {
-                      final isSel = selectedProj == proj;
-                      return ChoiceChip(
-                        label: Text(proj),
-                        selected: isSel,
-                        onSelected: (val) {
-                          if (val) {
-                            setModalState(() => selectedProj = proj);
-                          }
-                        },
-                        selectedColor: accent,
-                        backgroundColor: isDark ? Theme.of(context).colorScheme.surface : Theme.of(context).colorScheme.outline,
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isSel ? Colors.white : (isDark ? Colors.white70 : Colors.black87),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: accent,
-                        foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () async {
-                        final mins = int.tryParse(minsCtrl.text.trim());
-                        if (mins == null || mins <= 0 || mins > 1440) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Enter a duration between 1 minute and 24 hours.'),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                          return;
-                        }
-                        final desc = descCtrl.text.trim();
-                        final now = DateTime.now();
-                        final durationMs = mins * 60 * 1000;
-                        final session = ReadingSession(
-                          id: now.microsecondsSinceEpoch.toString(),
-                          startedAtUtc: now.subtract(Duration(milliseconds: durationMs)).millisecondsSinceEpoch,
-                          endedAtUtc: now.millisecondsSinceEpoch,
-                          durationMs: durationMs,
-                          tzOffsetMin: now.timeZoneOffset.inMinutes,
-                          subjectId: selectedProj,
-                          note: desc.isNotEmpty ? desc : 'Manual Time Log',
-                          source: 'manual',
-                          createdAt: now.millisecondsSinceEpoch,
-                          updatedAt: now.millisecondsSinceEpoch,
-                        );
-                        await ref.read(sessionRepositoryProvider).saveSession(session);
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Logged $mins mins for $selectedProj'),
-                              backgroundColor: const Color(0xFF10B981),
-                              duration: const Duration(seconds: 2),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                        }
-                      },
-                      child: const Text('Save Entry', style: TextStyle(fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+      builder: (_) => _AddEntryModal(
+        availableProjects: availableProjects,
+        initialProject: ref.read(focusSelectedProjectProvider),
       ),
     );
+    if (result != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Logged ${result.mins} mins for ${result.project}'),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   void _showEditEntryModal(
@@ -1630,7 +1488,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     description: taskDescription,
                     projectName: selectedProject,
                     isSpecial1: isSpecial1,
-                    onStop: () => _stopCurrentSession(context),
+                    onStop: (fullscreenContext) => _stopCurrentSession(fullscreenContext),
                     onTogglePlay: () {
                       if (ref.read(stopwatchProvider).status ==
                           StopwatchStatus.running) {
@@ -1676,134 +1534,139 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 painter: Special1WavesPainter(),
               ),
             ),
-          Column(
-            children: [
-              // Segmented Tabs: List view | Pomodoro
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Container(
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: isSpecial1
-                        ? Colors.transparent
-                        : (isDark ? Theme.of(context).colorScheme.surface : Theme.of(context).colorScheme.outline),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => _setSelectedMode(0),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: _selectedMode == 0
-                                ? BoxDecoration(
-                                    color: isSpecial1
-                                        ? Special1Palette.activePill
-                                        : (isDark ? Theme.of(context).colorScheme.surface : Colors.white),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: isSpecial1
-                                        ? null
-                                        : Border.all(
-                                            color: accent.withOpacity(0.4),
-                                          ),
-                                  )
-                                : null,
-                            child: Text(
-                              'List view',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: _selectedMode == 0
-                                    ? (isSpecial1
-                                        ? Special1Palette.primaryText
-                                        : accent)
-                                    : (isSpecial1
-                                        ? Special1Palette.secondaryText
-                                        : (isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant)),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                children: [
+                  // Segmented Tabs: List view | Pomodoro
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    child: Container(
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: isSpecial1
+                            ? Colors.transparent
+                            : colorScheme.onSurface.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => _setSelectedMode(0),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                alignment: Alignment.center,
+                                decoration: _selectedMode == 0
+                                    ? BoxDecoration(
+                                        color: isSpecial1
+                                            ? Special1Palette.activePill
+                                            : colorScheme.surface,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: isSpecial1
+                                            ? null
+                                            : Border.all(
+                                                color: accent.withOpacity(0.4),
+                                              ),
+                                      )
+                                    : null,
+                                child: Text(
+                                  'List view',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: _selectedMode == 0
+                                        ? (isSpecial1
+                                            ? Special1Palette.primaryText
+                                            : accent)
+                                        : (isSpecial1
+                                            ? Special1Palette.secondaryText
+                                            : colorScheme.onSurfaceVariant),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () => _setSelectedMode(1),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: _selectedMode == 1
-                                ? BoxDecoration(
-                                    color: isSpecial1
-                                        ? Special1Palette.activePill
-                                        : (isDark ? Theme.of(context).colorScheme.surface : Colors.white),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: isSpecial1
-                                        ? null
-                                        : Border.all(
-                                            color: accent.withOpacity(0.4),
-                                          ),
-                                  )
-                                : null,
-                            child: Text(
-                              'Pomodoro',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: _selectedMode == 1
-                                    ? (isSpecial1
-                                        ? Special1Palette.primaryText
-                                        : accent)
-                                    : (isSpecial1
-                                        ? Special1Palette.secondaryText
-                                        : (isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant)),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => _setSelectedMode(1),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                alignment: Alignment.center,
+                                decoration: _selectedMode == 1
+                                    ? BoxDecoration(
+                                        color: isSpecial1
+                                            ? Special1Palette.activePill
+                                            : colorScheme.surface,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: isSpecial1
+                                            ? null
+                                            : Border.all(
+                                                color: accent.withOpacity(0.4),
+                                              ),
+                                      )
+                                    : null,
+                                child: Text(
+                                  'Pomodoro',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: _selectedMode == 1
+                                        ? (isSpecial1
+                                            ? Special1Palette.primaryText
+                                            : accent)
+                                        : (isSpecial1
+                                            ? Special1Palette.secondaryText
+                                            : colorScheme.onSurfaceVariant),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
 
-              // Main View Body
-              Expanded(
-                child: _selectedMode == 1
-                    ? _buildPomodoroView(
-                        isDark,
-                        stopwatchState,
-                        isSpecial1,
-                        _customPomodoroFocusTargetMs ?? settings.pomodoroFocusMinutes * 60000,
-                        colorScheme,
-                        accent,
-                        selectedProject,
-                        availableProjects,
-                      )
-                    : _buildListView(
-                        context,
-                        isDark,
-                        stopwatchState,
-                        isSpecial1,
-                        todaySessions,
-                        settings.groupSimilar,
-                        todayTotalMs,
-                        settings.dailyGoalMinutes,
-                        settings.durationFormat,
-                        colorScheme,
-                        accent,
-                        taskDescription,
-                        selectedProject,
-                        availableProjects,
-                      ),
-              ),
+                  // Main View Body
+                  Expanded(
+                    child: _selectedMode == 1
+                        ? _buildPomodoroView(
+                            isDark,
+                            stopwatchState,
+                            isSpecial1,
+                            _customPomodoroFocusTargetMs ?? settings.pomodoroFocusMinutes * 60000,
+                            colorScheme,
+                            accent,
+                            selectedProject,
+                            availableProjects,
+                          )
+                        : _buildListView(
+                            context,
+                            isDark,
+                            stopwatchState,
+                            isSpecial1,
+                            todaySessions,
+                            settings.groupSimilar,
+                            todayTotalMs,
+                            settings.dailyGoalMinutes,
+                            settings.durationFormat,
+                            colorScheme,
+                            accent,
+                            taskDescription,
+                            selectedProject,
+                            availableProjects,
+                          ),
+                  ),
 
-              // Persistent Running Mini-Player Bottom Bar (like Toggl Track)
-              if (stopwatchState.status == StopwatchStatus.running ||
-                  stopwatchState.status == StopwatchStatus.paused)
-                _buildRunningBottomBar(context, isDark, stopwatchState, taskDescription, selectedProject, isSpecial1, colorScheme, accent),
-            ],
+                  // Persistent Running Mini-Player Bottom Bar (like Toggl Track)
+                  if (stopwatchState.status == StopwatchStatus.running ||
+                      stopwatchState.status == StopwatchStatus.paused)
+                    _buildRunningBottomBar(context, isDark, stopwatchState, taskDescription, selectedProject, isSpecial1, colorScheme, accent),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -1838,6 +1701,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 .clamp(0.0, 1.0))
         : (stopwatchState.elapsedMs / targetMs).clamp(0.0, 1.0);
 
+    final ringSize =
+        (MediaQuery.sizeOf(context).height * 0.34).clamp(180.0, 250.0).toDouble();
+
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       child: Column(
@@ -1846,14 +1712,12 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: isSpecial1
-                  ? Colors.white
-                  : (isDark ? colorScheme.surface : Colors.white),
+              color: isSpecial1 ? Colors.white : colorScheme.surface,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: isSpecial1
                     ? Special1Palette.inputBorder
-                    : (isDark ? colorScheme.outline.withOpacity(0.25) : colorScheme.outline),
+                    : colorScheme.outline.withOpacity(0.4),
               ),
               boxShadow: isSpecial1
                   ? [
@@ -1875,7 +1739,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     style: TextStyle(
                       color: isSpecial1
                           ? Special1Palette.primaryText
-                          : (isDark ? Colors.white : Colors.black87),
+                          : colorScheme.onSurface,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1886,7 +1750,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                       hintStyle: TextStyle(
                         color: isSpecial1
                             ? Special1Palette.secondaryText
-                            : (isDark ? colorScheme.onSurfaceVariant : colorScheme.onSurfaceVariant),
+                            : colorScheme.onSurfaceVariant,
                       ),
                       border: InputBorder.none,
                       isDense: true,
@@ -1962,73 +1826,84 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               alignment: Alignment.center,
               children: [
                 SizedBox(
-                  width: 250,
-                  height: 250,
+                  width: ringSize,
+                  height: ringSize,
                   child: CircularProgressIndicator(
                     value: progress,
-                    strokeWidth: isSpecial1 ? 8 : 4,
+                    strokeWidth: isSpecial1 ? 8 : 5,
+                    strokeCap: StrokeCap.round,
                     backgroundColor: isSpecial1
                         ? Special1Palette.ringTrack
-                        : (isDark ? colorScheme.outline : colorScheme.outline),
+                        : colorScheme.outline.withOpacity(0.25),
                     color: isSpecial1
                         ? Special1Palette.accentRose
                         : accent,
                   ),
                 ),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _isPomodoroBreak
-                          ? (_isLongBreak ? 'LONG BREAK' : 'SHORT BREAK')
-                          : (isFocusOvertime
-                              ? 'OVERTIME'
-                              : (isSpecial1 ? 'Focus' : 'FOCUS INTERVAL')),
-                      style: TextStyle(
-                        fontSize: isSpecial1 ? 16 : 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: isSpecial1 ? 0.2 : 1.5,
-                        color: isSpecial1
-                            ? Special1Palette.primaryText
-                            : accent,
+                SizedBox(
+                  width: ringSize * 0.82,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _isPomodoroBreak
+                            ? (_isLongBreak ? 'LONG BREAK' : 'SHORT BREAK')
+                            : (isFocusOvertime
+                                ? 'OVERTIME'
+                                : (isSpecial1 ? 'Focus' : 'FOCUS INTERVAL')),
+                        style: TextStyle(
+                          fontSize: isSpecial1 ? 16 : 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: isSpecial1 ? 0.2 : 1.5,
+                          color: isSpecial1
+                              ? Special1Palette.primaryText
+                              : accent,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _formatElapsed(remainingMs),
-                      style: TextStyle(
-                        fontSize: 54,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -1.5,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: isSpecial1
-                            ? Special1Palette.primaryText
-                            : (isDark ? Colors.white : colorScheme.onSurface),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: ringSize * 0.78,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _formatElapsed(remainingMs),
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 54,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -1.5,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                              color: isSpecial1
+                                  ? Special1Palette.primaryText
+                                  : colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _isPomodoroBreak
-                          ? (_pomodoroBreakRunning
-                              ? 'Break in progress'
-                              : 'Ready for a break?')
-                          : (isSpecial1
-                              ? (stopwatchState.status == StopwatchStatus.running
-                                  ? 'Focusing...'
-                                  : 'Ready?')
-                              : (stopwatchState.status == StopwatchStatus.running
-                                  ? 'SESSION ACTIVE'
-                                  : 'READY TO FOCUS')),
-                      style: TextStyle(
-                        fontSize: isSpecial1 ? 16 : 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: isSpecial1 ? 0.2 : 1.5,
-                        color: isSpecial1
-                            ? Special1Palette.secondaryText
-                            : accent,
+                      const SizedBox(height: 6),
+                      Text(
+                        _isPomodoroBreak
+                            ? (_pomodoroBreakRunning
+                                ? 'Break in progress'
+                                : 'Ready for a break?')
+                            : (isSpecial1
+                                ? (stopwatchState.status == StopwatchStatus.running
+                                    ? 'Focusing...'
+                                    : 'Ready?')
+                                : (stopwatchState.status == StopwatchStatus.running
+                                    ? 'SESSION ACTIVE'
+                                    : 'READY TO FOCUS')),
+                        style: TextStyle(
+                          fontSize: isSpecial1 ? 16 : 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: isSpecial1 ? 0.2 : 1.5,
+                          color: isSpecial1
+                              ? Special1Palette.secondaryText
+                              : accent,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -2119,6 +1994,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             ),
           ),
           if (_isPomodoroBreak) ...[
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
@@ -2340,7 +2216,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.0,
-                  color: isDark ? Colors.white : Theme.of(context).colorScheme.onSurface,
+                  color: colorScheme.onSurface,
                 ),
               ),
               Text(
@@ -2349,7 +2225,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  color: isDark ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.onSurfaceVariant,
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
             ],
@@ -2361,22 +2237,16 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(
-                color: isDark ? Theme.of(context).colorScheme.surface : Colors.white,
+                color: colorScheme.surface,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark
-                      ? Theme.of(context).colorScheme.outline
-                      : Theme.of(context).colorScheme.outline,
-                ),
+                border: Border.all(color: colorScheme.outline),
               ),
               child: Column(
                 children: [
                   Icon(
                     Icons.menu_book_outlined,
                     size: 28,
-                    color: isDark
-                        ? Theme.of(context).colorScheme.onSurfaceVariant
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(height: 8),
                   Text(
@@ -2384,7 +2254,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : Theme.of(context).colorScheme.onSurface,
+                      color: colorScheme.onSurface,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -2469,9 +2339,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             color: colorScheme.surface,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isDark
-                  ? Theme.of(context).colorScheme.outline
-                  : Theme.of(context).colorScheme.outline,
+              color: colorScheme.outline,
             ),
           ),
           child: Row(
@@ -2612,14 +2480,27 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    description.isNotEmpty ? description : '+ Add description',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: isSpecial1
-                          ? Special1Palette.primaryText
-                          : colorScheme.onSurface,
+                  InkWell(
+                    onTap: () => _editRunningDescription(context, description),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        description.isNotEmpty ? description : '+ Add description',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: description.isNotEmpty
+                              ? (isSpecial1
+                                  ? Special1Palette.primaryText
+                                  : colorScheme.onSurface)
+                              : (isSpecial1
+                                  ? Special1Palette.secondaryText
+                                  : accent),
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -2636,13 +2517,17 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        project,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: isSpecial1
-                              ? Special1Palette.secondaryText
-                              : colorScheme.onSurfaceVariant,
+                      Flexible(
+                        child: Text(
+                          project,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isSpecial1
+                                ? Special1Palette.secondaryText
+                                : colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ],
@@ -2683,6 +2568,228 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       ),
     );
   }
+  Future<void> _editRunningDescription(
+    BuildContext context,
+    String currentDescription,
+  ) async {
+    final controller = TextEditingController(text: currentDescription);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Session description'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Description',
+            hintText: 'What are you working on?',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (val) => Navigator.pop(dialogContext, val.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+    if (updated == null || !mounted) return;
+    ref.read(focusTaskDescriptionProvider.notifier).state = updated;
+    _taskController.text = updated;
+  }
+}
+
+class _AddEntryModal extends ConsumerStatefulWidget {
+  const _AddEntryModal({
+    required this.availableProjects,
+    required this.initialProject,
+  });
+
+  final List<String> availableProjects;
+  final String initialProject;
+
+  @override
+  ConsumerState<_AddEntryModal> createState() => _AddEntryModalState();
+}
+
+class _AddEntryModalState extends ConsumerState<_AddEntryModal> {
+  late final TextEditingController _descController;
+  late final TextEditingController _minsController;
+  late String _selectedProj;
+  String? _durationError;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _descController = TextEditingController();
+    _minsController = TextEditingController(text: '30');
+    _selectedProj = widget.availableProjects.contains(widget.initialProject)
+        ? widget.initialProject
+        : 'General Focus';
+  }
+
+  @override
+  void dispose() {
+    _descController.dispose();
+    _minsController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final mins = int.tryParse(_minsController.text.trim());
+    if (mins == null || mins <= 0 || mins > 1440) {
+      setState(() {
+        _durationError = 'Enter a duration between 1 minute and 24 hours.';
+      });
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _durationError = null;
+    });
+
+    final desc = _descController.text.trim();
+    final now = DateTime.now();
+    final durationMs = mins * 60 * 1000;
+    final session = ReadingSession(
+      id: now.microsecondsSinceEpoch.toString(),
+      startedAtUtc:
+          now.subtract(Duration(milliseconds: durationMs)).millisecondsSinceEpoch,
+      endedAtUtc: now.millisecondsSinceEpoch,
+      durationMs: durationMs,
+      tzOffsetMin: now.timeZoneOffset.inMinutes,
+      subjectId: _selectedProj,
+      note: desc.isNotEmpty ? desc : 'Manual Time Log',
+      source: 'manual',
+      createdAt: now.millisecondsSinceEpoch,
+      updatedAt: now.millisecondsSinceEpoch,
+    );
+
+    FocusScope.of(context).unfocus();
+    await WidgetsBinding.instance.endOfFrame;
+
+    await ref.read(sessionRepositoryProvider).saveSession(session);
+    if (mounted) {
+      Navigator.pop(context, (mins: mins, project: _selectedProj));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          MediaQuery.of(context).viewInsets.bottom + 24,
+        ),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Add Time Entry',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _descController,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Description',
+                    hintText: 'What did you work on?',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _minsController,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  onChanged: (_) {
+                    if (_durationError != null) {
+                      setState(() => _durationError = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Duration (minutes)',
+                    errorText: _durationError,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'PROJECT',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: widget.availableProjects.map((proj) {
+                    final isSel = _selectedProj == proj;
+                    return ChoiceChip(
+                      label: Text(proj),
+                      selected: isSel,
+                      onSelected: (val) {
+                        if (val) {
+                          setState(() => _selectedProj = proj);
+                        }
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton(
+                    onPressed: _saving ? null : _save,
+                    child: const Text('Save Entry'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Owns its input controller for the full route/widget lifetime. A dialog's
@@ -2702,6 +2809,7 @@ class _CustomFocusDurationDialog extends StatefulWidget {
 class _CustomFocusDurationDialogState
     extends State<_CustomFocusDurationDialog> {
   late final TextEditingController _minutesController;
+  String? _errorText;
 
   @override
   void initState() {
@@ -2717,7 +2825,12 @@ class _CustomFocusDurationDialogState
 
   void _start() {
     final minutes = int.tryParse(_minutesController.text.trim());
-    if (minutes == null || minutes < 1 || minutes > 180) return;
+    if (minutes == null || minutes < 1 || minutes > 180) {
+      setState(() {
+        _errorText = 'Enter a duration between 1 and 180 minutes.';
+      });
+      return;
+    }
     widget.onStartGesture();
     Navigator.of(context).pop(minutes);
   }
@@ -2730,7 +2843,17 @@ class _CustomFocusDurationDialogState
         controller: _minutesController,
         autofocus: true,
         keyboardType: TextInputType.number,
-        decoration: const InputDecoration(labelText: 'Minutes'),
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        onChanged: (_) {
+          if (_errorText != null) {
+            setState(() => _errorText = null);
+          }
+        },
+        decoration: InputDecoration(
+          labelText: 'Minutes',
+          errorText: _errorText,
+          border: const OutlineInputBorder(),
+        ),
         onSubmitted: (_) => _start(),
       ),
       actions: [

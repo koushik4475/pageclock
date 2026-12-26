@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// A quiet, reusable reading-desk illustration for the dashboard focus card.
@@ -8,23 +10,29 @@ class ReadingDeskArtwork extends StatelessWidget {
   final double width;
   final double height;
   final bool isDark;
+  final ColorScheme? colorScheme;
 
   const ReadingDeskArtwork({
     super.key,
     this.width = 176,
     this.height = 144,
     required this.isDark,
+    this.colorScheme,
   });
 
   @override
   Widget build(BuildContext context) {
+    final effectiveScheme = colorScheme ?? Theme.of(context).colorScheme;
     return SizedBox(
       width: width,
       height: height,
       child: ExcludeSemantics(
         child: CustomPaint(
           size: Size(width, height),
-          painter: _ReadingDeskPainter(isDark: isDark),
+          painter: _ReadingDeskPainter(
+            isDark: isDark,
+            colorScheme: effectiveScheme,
+          ),
         ),
       ),
     );
@@ -33,38 +41,76 @@ class ReadingDeskArtwork extends StatelessWidget {
 
 class _ReadingDeskPainter extends CustomPainter {
   final bool isDark;
+  final ColorScheme colorScheme;
 
-  const _ReadingDeskPainter({required this.isDark});
+  const _ReadingDeskPainter({
+    required this.isDark,
+    required this.colorScheme,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final sx = size.width / 240;
-    final sy = size.height / 180;
+    const baseWidth = 240.0;
+    const baseHeight = 180.0;
+    final scale = math.min(size.width / baseWidth, size.height / baseHeight);
+    final dx = (size.width - baseWidth * scale) / 2;
+    final dy = (size.height - baseHeight * scale) / 2;
+
     canvas.save();
-    canvas.scale(sx, sy);
+    canvas.translate(dx, dy);
+    canvas.scale(scale, scale);
 
-    final glow = isDark
-        ? const Color(0x44FF8A24)
-        : const Color(0x55F59A4A);
-    final leaf = isDark
-        ? const Color(0xFF668C68)
-        : const Color(0xFF668B54);
-    final leafLight = isDark
-        ? const Color(0xFF91A978)
-        : const Color(0xFF91A86B);
-    final ink = isDark
-        ? const Color(0xFF1B2631)
-        : const Color(0xFF6B5140);
-    final cream = isDark
-        ? const Color(0xFFE8D9C5)
-        : const Color(0xFFFFF5E8);
+    final primary = colorScheme.primary;
+    final secondary = colorScheme.secondary;
+    final tertiary = colorScheme.tertiary;
+    final surface = colorScheme.surface;
+    final onSurface = colorScheme.onSurface;
 
-    // Scenic reading-hour backdrop: warm horizon, layered mountains and a
-    // softly glowing sun. The illustration stays self-contained and offline.
+    final glow = primary.withOpacity(isDark ? 0.30 : 0.34);
+    final leaf = Color.lerp(
+      isDark ? const Color(0xFF5D8560) : const Color(0xFF5E844D),
+      secondary,
+      0.22,
+    )!;
+    final leafLight = Color.lerp(
+      isDark ? const Color(0xFF8AA573) : const Color(0xFF8BA466),
+      secondary,
+      0.28,
+    )!;
+    final ink = Color.lerp(onSurface, surface, isDark ? 0.72 : 0.45)!;
+    final cream = Color.lerp(
+      isDark ? const Color(0xFFE8D9C5) : const Color(0xFFFFF5E8),
+      surface,
+      0.25,
+    )!;
+
+    // Scenic reading-hour backdrop: theme-harmonized horizon, layered mountains
+    // and a softly glowing sun/moon. Self-contained and offline.
     final sceneRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(4, 5, 232, 164),
+      const Rect.fromLTWH(4, 5, 232, 164),
       const Radius.circular(18),
     );
+    final skyTop = Color.lerp(
+      surface,
+      secondary,
+      isDark ? 0.22 : 0.16,
+    )!;
+    final skyMid = Color.lerp(
+      surface,
+      primary,
+      isDark ? 0.28 : 0.22,
+    )!;
+    final skyHorizon = Color.lerp(
+      skyMid,
+      primary,
+      isDark ? 0.35 : 0.38,
+    )!;
+    final skyGlow = Color.lerp(
+      skyHorizon,
+      tertiary,
+      0.30,
+    )!;
+
     canvas.save();
     canvas.clipRRect(sceneRect);
     canvas.drawRRect(
@@ -73,52 +119,43 @@ class _ReadingDeskPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: isDark
-              ? const [
-                  Color(0xFF172B3E),
-                  Color(0xFF664B50),
-                  Color(0xFFD17B50),
-                  Color(0xFFEFAD70),
-                ]
-              : const [
-                  Color(0xFFFFE9CE),
-                  Color(0xFFFFD6AA),
-                  Color(0xFFF4B17D),
-                  Color(0xFFE99B70),
-                ],
+          colors: [skyTop, skyMid, skyHorizon, skyGlow],
           stops: const [0, .42, .76, 1],
-        ).createShader(Rect.fromLTWH(4, 5, 232, 164)),
+        ).createShader(const Rect.fromLTWH(4, 5, 232, 164)),
     );
 
-    // Diffused sunset glow behind the mountain ridge.
+    // Diffused sunset/moonlight glow behind the mountain ridge.
+    final sunColor = Color.lerp(
+      isDark ? const Color(0xFFFFD199) : const Color(0xFFFFF5D6),
+      primary,
+      0.22,
+    )!;
     canvas.drawCircle(
       const Offset(167, 61),
       49,
       Paint()
         ..shader = RadialGradient(
           colors: [
-            isDark
-                ? const Color(0x99FFB36A)
-                : const Color(0x99FFF0BF),
-            isDark
-                ? const Color(0x33FF9A52)
-                : const Color(0x22FFF0BF),
+            sunColor.withOpacity(0.60),
+            sunColor.withOpacity(0.18),
             Colors.transparent,
           ],
         ).createShader(
-          Rect.fromCircle(center: Offset(167, 61), radius: 49),
+          Rect.fromCircle(center: const Offset(167, 61), radius: 49),
         ),
     );
     canvas.drawCircle(
       const Offset(167, 61),
       22,
-      Paint()
-        ..color = isDark
-            ? const Color(0xFFFFC17A)
-            : const Color(0xFFFFF1C7),
+      Paint()..color = sunColor,
     );
 
     // Distant mountain silhouettes.
+    final distantMountain = Color.lerp(
+      skyMid,
+      onSurface,
+      isDark ? 0.18 : 0.22,
+    )!;
     final distant = Path()
       ..moveTo(4, 119)
       ..lineTo(31, 91)
@@ -132,15 +169,14 @@ class _ReadingDeskPainter extends CustomPainter {
       ..lineTo(236, 169)
       ..lineTo(4, 169)
       ..close();
-    canvas.drawPath(
-      distant,
-      Paint()
-        ..color = isDark
-            ? const Color(0xFF46576A)
-            : const Color(0xFFCB8B70),
-    );
+    canvas.drawPath(distant, Paint()..color = distantMountain);
 
     // Near ridge gives the scene depth without competing with the timer.
+    final nearMountain = Color.lerp(
+      surface,
+      onSurface,
+      isDark ? 0.12 : 0.34,
+    )!;
     final near = Path()
       ..moveTo(4, 132)
       ..lineTo(42, 105)
@@ -153,29 +189,23 @@ class _ReadingDeskPainter extends CustomPainter {
       ..lineTo(236, 169)
       ..lineTo(4, 169)
       ..close();
-    canvas.drawPath(
-      near,
-      Paint()
-        ..color = isDark
-            ? const Color(0xFF26394B)
-            : const Color(0xFF9D6D5F),
-    );
+    canvas.drawPath(near, Paint()..color = nearMountain);
 
     // A quiet foreground desk/horizon band.
+    final deskTop = Color.lerp(nearMountain, primary, 0.20)!;
+    final deskBottom = Color.lerp(nearMountain, surface, 0.28)!;
     canvas.drawRect(
-      Rect.fromLTWH(4, 139, 232, 30),
+      const Rect.fromLTWH(4, 139, 232, 30),
       Paint()
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: isDark
-              ? const [Color(0xFF243644), Color(0xFF182632)]
-              : const [Color(0xFFC17A5B), Color(0xFF8F5847)],
-        ).createShader(Rect.fromLTWH(4, 139, 232, 30)),
+          colors: [deskTop, deskBottom],
+        ).createShader(const Rect.fromLTWH(4, 139, 232, 30)),
     );
 
     if (isDark) {
-      final star = Paint()..color = const Color(0xFFFFE1B4).withOpacity(.75);
+      final star = Paint()..color = sunColor.withOpacity(.75);
       for (final point in const [
         Offset(28, 28),
         Offset(60, 42),
@@ -234,6 +264,16 @@ class _ReadingDeskPainter extends CustomPainter {
     _drawLeaf(canvas, const Offset(197, 108), -.26, leafLight, 27, 13);
 
     // Rounded terracotta planter.
+    final planterBody = Color.lerp(
+      isDark ? const Color(0xFFB96B42) : const Color(0xFFC97A4D),
+      primary,
+      0.24,
+    )!;
+    final planterRim = Color.lerp(
+      isDark ? const Color(0xFFD08A5A) : const Color(0xFFE4A06B),
+      primary,
+      0.24,
+    )!;
     final planter = Path()
       ..moveTo(170, 119)
       ..lineTo(211, 119)
@@ -242,15 +282,13 @@ class _ReadingDeskPainter extends CustomPainter {
       ..lineTo(184, 164)
       ..quadraticBezierTo(177, 164, 176, 158)
       ..close();
-    canvas.drawPath(planter, Paint()..color = isDark
-        ? const Color(0xFFB96B42)
-        : const Color(0xFFC97A4D));
+    canvas.drawPath(planter, Paint()..color = planterBody);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(167, 115, 47, 9),
+        const Rect.fromLTWH(167, 115, 47, 9),
         const Radius.circular(4),
       ),
-      Paint()..color = isDark ? const Color(0xFFD08A5A) : const Color(0xFFE4A06B),
+      Paint()..color = planterRim,
     );
     canvas.drawLine(
       const Offset(181, 132),
@@ -261,36 +299,54 @@ class _ReadingDeskPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // A small stack of reading books, using the brand's warm paper colours.
+    // A small stack of reading books, harmonized with the active ColorScheme.
+    final bottomCover = Color.lerp(
+      isDark ? const Color(0xFFB65B32) : const Color(0xFFC86B35),
+      primary,
+      0.38,
+    )!;
+    final bottomSpine = Color.lerp(bottomCover, Colors.black, 0.24)!;
     _drawBook(
       canvas,
       left: 14,
       top: 135,
       width: 136,
       height: 20,
-      cover: isDark ? const Color(0xFFB65B32) : const Color(0xFFC86B35),
+      cover: bottomCover,
       page: cream,
-      spine: isDark ? const Color(0xFF8E432A) : const Color(0xFFA94E2B),
+      spine: bottomSpine,
     );
+    final midCover = Color.lerp(
+      isDark ? const Color(0xFFDED0B8) : const Color(0xFFE8D8C1),
+      surface,
+      0.25,
+    )!;
+    final midSpine = Color.lerp(midCover, onSurface, 0.22)!;
     _drawBook(
       canvas,
       left: 25,
       top: 114,
       width: 120,
       height: 20,
-      cover: isDark ? const Color(0xFFDED0B8) : const Color(0xFFE8D8C1),
-      page: isDark ? const Color(0xFFF5EBDD) : const Color(0xFFFFFAF1),
-      spine: isDark ? const Color(0xFFB9A68A) : const Color(0xFFC7B398),
+      cover: midCover,
+      page: Color.lerp(cream, Colors.white, isDark ? 0.15 : 0.45)!,
+      spine: midSpine,
     );
+    final topCover = Color.lerp(
+      isDark ? const Color(0xFF536779) : const Color(0xFF526B7B),
+      secondary,
+      0.35,
+    )!;
+    final topSpine = Color.lerp(topCover, Colors.black, 0.26)!;
     _drawBook(
       canvas,
       left: 39,
       top: 94,
       width: 95,
       height: 19,
-      cover: isDark ? const Color(0xFF536779) : const Color(0xFF526B7B),
-      page: const Color(0xFFF4EBDD),
-      spine: isDark ? const Color(0xFF35495B) : const Color(0xFF3C5362),
+      cover: topCover,
+      page: cream,
+      spine: topSpine,
     );
 
     // Fine book-spine details add texture without introducing fake labels.
@@ -305,16 +361,63 @@ class _ReadingDeskPainter extends CustomPainter {
     canvas.drawLine(const Offset(25, 142), const Offset(25, 149), detail);
     canvas.drawLine(const Offset(39, 142), const Offset(137, 142), detail);
 
-    // A small reading light gives the scene a warm, lived-in finish.
+    // A small reading light grounded on the top book with a soft light cone.
+    final lampMetal = Color.lerp(
+      isDark ? const Color(0xFF77818B) : const Color(0xFF7D7469),
+      onSurface,
+      0.16,
+    )!;
+    final lampJoint = Color.lerp(lampMetal, Colors.white, 0.18)!;
+    final lampShade = Color.lerp(
+      isDark ? const Color(0xFFE4A65B) : const Color(0xFFF2B65F),
+      primary,
+      0.30,
+    )!;
+    // Soft diffused light cone fading into the book surface.
+    canvas.drawPath(
+      Path()
+        ..moveTo(89, 66)
+        ..quadraticBezierTo(102, 74, 114, 66)
+        ..lineTo(126, 94)
+        ..quadraticBezierTo(108, 92, 92, 94)
+        ..close(),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            glow.withOpacity(0.55),
+            glow.withOpacity(0.16),
+            glow.withOpacity(0.0),
+          ],
+          stops: const [0.0, 0.55, 1.0],
+        ).createShader(const Rect.fromLTWH(89, 66, 37, 28))
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+    );
+    // Weighted lamp base grounded on top of the book stack (y = 94).
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(76, 89, 24, 5),
+        const Radius.circular(2.5),
+      ),
+      Paint()..color = lampMetal,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(82, 87, 12, 3),
+        const Radius.circular(1.5),
+      ),
+      Paint()..color = lampJoint,
+    );
     final lampStem = Paint()
-      ..color = isDark ? const Color(0xFF77818B) : const Color(0xFF7D7469)
+      ..color = lampMetal
       ..strokeWidth = 3
       ..strokeCap = StrokeCap.round;
-    canvas.drawLine(const Offset(88, 91), const Offset(105, 57), lampStem);
+    canvas.drawLine(const Offset(88, 88), const Offset(105, 57), lampStem);
     canvas.drawCircle(
       const Offset(105, 56),
       4,
-      Paint()..color = isDark ? const Color(0xFF9AA5AF) : const Color(0xFF9A8A76),
+      Paint()..color = lampJoint,
     );
     final shade = Path()
       ..moveTo(81, 52)
@@ -322,19 +425,7 @@ class _ReadingDeskPainter extends CustomPainter {
       ..lineTo(113, 66)
       ..quadraticBezierTo(99, 60, 88, 67)
       ..close();
-    canvas.drawPath(
-      shade,
-      Paint()..color = isDark ? const Color(0xFFE4A65B) : const Color(0xFFF2B65F),
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(90, 67)
-        ..quadraticBezierTo(102, 78, 114, 67)
-        ..lineTo(121, 89)
-        ..quadraticBezierTo(106, 83, 94, 91)
-        ..close(),
-      Paint()..color = glow.withOpacity(.55),
-    );
+    canvas.drawPath(shade, Paint()..color = lampShade);
 
     // Little highlight on the desk edge.
     canvas.drawLine(
@@ -423,5 +514,5 @@ class _ReadingDeskPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ReadingDeskPainter oldDelegate) =>
-      oldDelegate.isDark != isDark;
+      oldDelegate.isDark != isDark || oldDelegate.colorScheme != colorScheme;
 }

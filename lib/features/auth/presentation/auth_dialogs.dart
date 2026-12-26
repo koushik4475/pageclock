@@ -48,6 +48,7 @@ class SignInDialog extends ConsumerStatefulWidget {
 class _SignInDialogState extends ConsumerState<SignInDialog> {
   final _emailController = TextEditingController();
   bool _isSubmitting = false;
+  String? _emailError;
 
   @override
   void dispose() {
@@ -71,7 +72,13 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
 
   void _onSendOtp() async {
     final email = _emailController.text.trim();
-    if (email.isEmpty) return;
+    if (email.isEmpty) {
+      setState(() => _emailError = 'Please enter your email address.');
+      return;
+    }
+    if (_emailError != null) {
+      setState(() => _emailError = null);
+    }
 
     final authController = ref.read(authControllerProvider.notifier);
     if (authController.isTimerActive()) {
@@ -79,14 +86,15 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
       return;
     }
 
+    final navigator = Navigator.of(context);
     setState(() => _isSubmitting = true);
     final success = await authController.sendOtp(email);
     if (mounted) {
       setState(() => _isSubmitting = false);
       if (success) {
-        Navigator.of(context).pop();
+        navigator.pop();
         showDialog(
-          context: context,
+          context: navigator.context,
           builder: (ctx) => OtpVerificationDialog(email: email),
         );
       }
@@ -94,10 +102,14 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
   }
 
   void _showTimerActiveAlert() {
+    final colorScheme = Theme.of(context).colorScheme;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(AuthController.timerBlockedMessage),
-        backgroundColor: Colors.amber,
+      SnackBar(
+        content: Text(
+          AuthController.timerBlockedMessage,
+          style: TextStyle(color: colorScheme.onErrorContainer),
+        ),
+        backgroundColor: colorScheme.errorContainer,
       ),
     );
   }
@@ -113,24 +125,26 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 400),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.cloud_sync_outlined, size: 28),
-                const SizedBox(width: 12),
-                Text(
-                  'Back up & Sync',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.cloud_sync_outlined, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Back up & Sync',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
             const SizedBox(height: 12),
             Text(
               'Sign in to sync your completed reading sessions across your devices. Guest mode remains fully functional.',
@@ -143,19 +157,27 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.12),
+                  color: theme.colorScheme.errorContainer,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.amber.withOpacity(0.3)),
+                  border: Border.all(
+                    color: theme.colorScheme.error.withOpacity(0.3),
+                  ),
                 ),
-                child: const Row(
+                child: Row(
                   children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: Colors.amber, size: 20),
-                    SizedBox(width: 8),
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      color: theme.colorScheme.onErrorContainer,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Stop or discard your running timer before switching accounts.',
-                        style: TextStyle(fontSize: 12, color: Colors.amber),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
                       ),
                     ),
                   ],
@@ -198,13 +220,25 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
               decoration: InputDecoration(
                 labelText: 'Email address',
                 hintText: 'name@example.com',
+                errorText: _emailError,
                 prefixIcon: const Icon(Icons.email_outlined, size: 20),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
               keyboardType: TextInputType.emailAddress,
+              autofillHints: const [AutofillHints.email],
               enabled: !_isSubmitting && !isTimerRunning,
+              onChanged: (_) {
+                if (_emailError != null) {
+                  setState(() => _emailError = null);
+                }
+              },
+              onSubmitted: (_) {
+                if (!_isSubmitting && !isTimerRunning) {
+                  _onSendOtp();
+                }
+              },
             ),
             const SizedBox(height: 12),
             OutlinedButton(
@@ -227,7 +261,7 @@ class _SignInDialogState extends ConsumerState<SignInDialog> {
               const SizedBox(height: 12),
               Text(
                 authState.errorMessage!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                style: TextStyle(color: theme.colorScheme.error, fontSize: 13),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -273,6 +307,7 @@ class _OtpVerificationDialogState
     extends ConsumerState<OtpVerificationDialog> {
   final _codeController = TextEditingController();
   bool _isVerifying = false;
+  String? _codeError;
   Timer? _countdownTimer;
   int _secondsLeft = 0;
 
@@ -320,7 +355,13 @@ class _OtpVerificationDialogState
 
   void _onVerify() async {
     final code = _codeController.text.trim();
-    if (code.length != 6) return;
+    if (code.length != 6) {
+      setState(() => _codeError = 'Please enter the 6-digit verification code.');
+      return;
+    }
+    if (_codeError != null) {
+      setState(() => _codeError = null);
+    }
 
     setState(() => _isVerifying = true);
     final success =
@@ -344,6 +385,7 @@ class _OtpVerificationDialogState
   void _onResend() async {
     if (_secondsLeft > 0) return;
     await ref.read(authControllerProvider.notifier).sendOtp(widget.email);
+    if (!mounted) return;
     _startCountdown();
   }
 
@@ -366,43 +408,54 @@ class _OtpVerificationDialogState
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 380),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Enter verification code',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'We sent a 6-digit code to ${_maskEmail(widget.email)}. It expires in 10 minutes.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
-              ),
-            ),
-            const SizedBox(height: 20),
-            TextField(
-              controller: _codeController,
-              decoration: InputDecoration(
-                labelText: '6-digit code',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Enter verification code',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-              maxLength: 6,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                letterSpacing: 6,
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
+              const SizedBox(height: 8),
+              Text(
+                'We sent a 6-digit code to ${_maskEmail(widget.email)}. It expires in 10 minutes.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                ),
               ),
-            ),
+              const SizedBox(height: 20),
+              TextField(
+                controller: _codeController,
+                decoration: InputDecoration(
+                  labelText: '6-digit code',
+                  errorText: _codeError,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                maxLength: 6,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                autofillHints: const [AutofillHints.oneTimeCode],
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  letterSpacing: 6,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
+                onChanged: (_) {
+                  if (_codeError != null) {
+                    setState(() => _codeError = null);
+                  }
+                },
+                onSubmitted: (_) {
+                  if (!_isVerifying) _onVerify();
+                },
+              ),
             const SizedBox(height: 12),
             ElevatedButton(
               onPressed: _isVerifying ? null : _onVerify,
@@ -424,7 +477,7 @@ class _OtpVerificationDialogState
               const SizedBox(height: 12),
               Text(
                 authState.errorMessage!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                style: TextStyle(color: theme.colorScheme.error, fontSize: 13),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -471,10 +524,13 @@ class AccountMenuDialog extends ConsumerWidget {
       return const SizedBox.shrink();
     }
 
+    final initialChar = user.displayName?.trim().isNotEmpty == true
+        ? user.displayName!.trim()[0].toUpperCase()
+        : (user.email.trim().isNotEmpty
+            ? user.email.trim()[0].toUpperCase()
+            : '?');
     final fallbackInitial = Text(
-      user.displayName?.isNotEmpty == true
-          ? user.displayName![0].toUpperCase()
-          : user.email[0].toUpperCase(),
+      initialChar,
       style: const TextStyle(fontSize: 20),
     );
     final trimmedAvatarUrl = user.avatarUrl?.trim();
@@ -483,7 +539,7 @@ class AccountMenuDialog extends ConsumerWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -609,7 +665,10 @@ class AccountMenuDialog extends ConsumerWidget {
                 } catch (e) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Export failed: $e'), backgroundColor: Colors.red),
+                      SnackBar(
+                        content: Text('Export failed: $e'),
+                        backgroundColor: theme.colorScheme.error,
+                      ),
                     );
                   }
                 }
@@ -624,7 +683,7 @@ class AccountMenuDialog extends ConsumerWidget {
             ),
             const Divider(),
             ListTile(
-              leading: const Icon(Icons.logout, color: Colors.amber),
+              leading: Icon(Icons.logout, color: theme.colorScheme.onSurfaceVariant),
               title: const Text('Sign out'),
               subtitle: const Text('Returns to local guest mode'),
               contentPadding: EdgeInsets.zero,
@@ -632,9 +691,12 @@ class AccountMenuDialog extends ConsumerWidget {
                 final auth = ref.read(authControllerProvider.notifier);
                 if (auth.isTimerActive()) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(AuthController.timerBlockedMessage),
-                      backgroundColor: Colors.amber,
+                    SnackBar(
+                      content: Text(
+                        AuthController.timerBlockedMessage,
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                      backgroundColor: theme.colorScheme.errorContainer,
                     ),
                   );
                   return;
@@ -644,29 +706,34 @@ class AccountMenuDialog extends ConsumerWidget {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
-              title: const Text('Delete account',
-                  style: TextStyle(color: Colors.redAccent)),
+              leading: Icon(Icons.delete_forever, color: theme.colorScheme.error),
+              title: Text(
+                'Delete account',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
               subtitle: const Text('Permanently remove account and cloud data'),
               contentPadding: EdgeInsets.zero,
               onTap: () async {
                 final auth = ref.read(authControllerProvider.notifier);
                 if (auth.isTimerActive()) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(AuthController.timerBlockedMessage),
-                      backgroundColor: Colors.amber,
+                    SnackBar(
+                      content: Text(
+                        AuthController.timerBlockedMessage,
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                      backgroundColor: theme.colorScheme.errorContainer,
                     ),
                   );
                   return;
                 }
                 if (syncState.isOffline) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
+                    SnackBar(
+                      content: const Text(
                         'Account deletion requires an active internet connection to purge cloud records. Please reconnect and try again.',
                       ),
-                      backgroundColor: Colors.redAccent,
+                      backgroundColor: theme.colorScheme.error,
                     ),
                   );
                   return;
@@ -687,7 +754,8 @@ class AccountMenuDialog extends ConsumerWidget {
                       ElevatedButton(
                         onPressed: () => Navigator.of(ctx).pop(true),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.redAccent,
+                          backgroundColor: Theme.of(ctx).colorScheme.error,
+                          foregroundColor: Theme.of(ctx).colorScheme.onError,
                         ),
                         child: const Text('Delete Permanently'),
                       ),
@@ -707,9 +775,9 @@ class AccountMenuDialog extends ConsumerWidget {
                       );
                     } else {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Could not delete account. Please check your connection and try again.'),
-                          backgroundColor: Colors.redAccent,
+                        SnackBar(
+                          content: const Text('Could not delete account. Please check your connection and try again.'),
+                          backgroundColor: theme.colorScheme.error,
                         ),
                       );
                     }
@@ -739,24 +807,26 @@ class GuestImportDialog extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.move_to_inbox_outlined, size: 28),
-                const SizedBox(width: 12),
-                Text(
-                  'Existing Reading History',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.move_to_inbox_outlined, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Existing Reading History',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
             const SizedBox(height: 12),
             Text(
               'This browser contains reading history created in guest mode. Would you like to merge it into your account?',
@@ -813,7 +883,7 @@ void _showPrivacyPolicy(BuildContext context) {
         children: [
           Icon(Icons.privacy_tip_outlined, size: 24),
           SizedBox(width: 10),
-          Text('PageClock Privacy'),
+          Expanded(child: Text('PageClock Privacy')),
         ],
       ),
       content: SingleChildScrollView(

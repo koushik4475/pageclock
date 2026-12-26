@@ -22,7 +22,7 @@ class AppleMacFlipClockScreen extends ConsumerStatefulWidget {
   final String description;
   final String projectName;
   final bool isSpecial1;
-  final Future<bool> Function()? onStop;
+  final Future<bool> Function(BuildContext context)? onStop;
   final VoidCallback? onTogglePlay;
 
   const AppleMacFlipClockScreen({
@@ -98,8 +98,6 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
         isOledBackdrop ? Colors.white70 : colorScheme.onSurfaceVariant;
     final now = DateTime.now();
 
-    final targetMins = widget.targetMinutes ?? settings.pomodoroFocusMinutes;
-    final targetMs = targetMins * 60 * 1000;
     final elapsedMs = stopwatchState.elapsedMs;
 
     // Time calculations
@@ -119,8 +117,9 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
       }
       leftVal = hour.toString().padLeft(2, '0');
       rightVal = now.minute.toString().padLeft(2, '0');
-    } else {
+    } else if (widget.targetMinutes != null) {
       // Focus Countdown Mode (Target - Elapsed) or Counting Up if past target
+      final targetMs = widget.targetMinutes! * 60 * 1000;
       subBadge = 'FOCUS';
       final remainingMs = targetMs - elapsedMs;
 
@@ -137,6 +136,20 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
         final s = overtimeSec % 60;
         leftVal = '+${m.toString().padLeft(2, '0')}';
         rightVal = s.toString().padLeft(2, '0');
+      }
+    } else {
+      // Stopwatch Mode (Counting Up)
+      subBadge = 'STOPWATCH';
+      final totalSec = elapsedMs ~/ 1000;
+      final hours = totalSec ~/ 3600;
+      final minutes = (totalSec % 3600) ~/ 60;
+      final seconds = totalSec % 60;
+      if (hours > 0) {
+        leftVal = hours.toString().padLeft(2, '0');
+        rightVal = minutes.toString().padLeft(2, '0');
+      } else {
+        leftVal = minutes.toString().padLeft(2, '0');
+        rightVal = seconds.toString().padLeft(2, '0');
       }
     }
 
@@ -159,168 +172,173 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
               ),
             ),
 
-          // Top Bar: Exit button & Mode toggles
-          Positioned(
-            top: 16,
-            left: 20,
-            right: 20,
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              runAlignment: WrapAlignment.start,
-              spacing: 12,
-              runSpacing: 8,
+          // Foreground layout: Top Bar, Centered Scrollable Clock, Bottom Controls
+          SafeArea(
+            child: Column(
               children: [
-                IconButton(
-                  icon: Icon(
-                    Icons.close_rounded,
-                    color: mutedTextColor,
-                    size: 28,
-                  ),
-                  tooltip: 'Exit fullscreen',
-                  onPressed: () => Navigator.pop(context),
-                ),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: [
-                    // Screen awake toggle
-                    IconButton(
-                      icon: Icon(
-                        _wakelockActive ? Icons.screen_lock_portrait_rounded : Icons.screen_lock_rotation_rounded,
-                        color: _wakelockActive
-                            ? const Color(0xFF10B981)
-                            : mutedTextColor,
-                        size: 20,
-                      ),
-                      tooltip: _wakelockActive ? 'Screen keep-alive ON' : 'Screen keep-alive OFF',
-                      onPressed: _toggleWakelock,
-                    ),
-
-                    // Backdrop theme switcher if in special1
-                    if (widget.isSpecial1)
-                      IconButton(
-                        icon: Icon(
-                          _usePastelBackdrop ? Icons.dark_mode_outlined : Icons.palette_outlined,
-                          color: primaryTextColor,
-                          size: 20,
-                        ),
-                        tooltip: _usePastelBackdrop ? 'Switch to OLED Black' : 'Switch to Pastel',
-                        onPressed: () => setState(() => _usePastelBackdrop = !_usePastelBackdrop),
-                      ),
-
-                    // Mode Switcher: Focus Countdown ⇄ Mac Wall Clock
-                    InkWell(
-                      onTap: () => setState(() => _showWallClock = !_showWallClock),
-                      borderRadius: BorderRadius.circular(20),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: surfaceColor,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: borderColor,
-                            width: 1,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      runAlignment: WrapAlignment.start,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        IconButton(
+                          icon: Icon(
+                            Icons.close_rounded,
+                            color: mutedTextColor,
+                            size: 28,
                           ),
+                          tooltip: 'Exit fullscreen',
+                          onPressed: () => Navigator.pop(context),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 4,
+                          runSpacing: 4,
                           children: [
-                            Icon(
-                              _showWallClock ? Icons.hourglass_empty_rounded : Icons.access_time_rounded,
-                              size: 14,
-                              color: colorScheme.primary,
+                            // Screen awake toggle
+                            IconButton(
+                              icon: Icon(
+                                _wakelockActive ? Icons.screen_lock_portrait_rounded : Icons.screen_lock_rotation_rounded,
+                                color: _wakelockActive
+                                    ? colorScheme.primary
+                                    : mutedTextColor,
+                                size: 20,
+                              ),
+                              tooltip: _wakelockActive ? 'Screen keep-alive ON' : 'Screen keep-alive OFF',
+                              onPressed: _toggleWakelock,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              _showWallClock ? 'Focus Countdown' : 'Mac Wall Clock',
-                              style: TextStyle(
-                                color: primaryTextColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+
+                            // Backdrop theme switcher if in special1
+                            if (widget.isSpecial1)
+                              IconButton(
+                                icon: Icon(
+                                  _usePastelBackdrop ? Icons.dark_mode_outlined : Icons.palette_outlined,
+                                  color: primaryTextColor,
+                                  size: 20,
+                                ),
+                                tooltip: _usePastelBackdrop ? 'Switch to OLED Black' : 'Switch to Pastel',
+                                onPressed: () => setState(() => _usePastelBackdrop = !_usePastelBackdrop),
+                              ),
+
+                            // Mode Switcher: Focus Countdown / Stopwatch ⇄ Mac Wall Clock
+                            InkWell(
+                              onTap: () => setState(() => _showWallClock = !_showWallClock),
+                              borderRadius: BorderRadius.circular(20),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: surfaceColor,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: borderColor,
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _showWallClock
+                                          ? (widget.targetMinutes != null ? Icons.hourglass_empty_rounded : Icons.timer_outlined)
+                                          : Icons.access_time_rounded,
+                                      size: 14,
+                                      color: colorScheme.primary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _showWallClock
+                                          ? (widget.targetMinutes != null ? 'Focus Countdown' : 'Stopwatch')
+                                          : 'Mac Wall Clock',
+                                      style: TextStyle(
+                                        color: primaryTextColor,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          // Center: user-customizable Clock Studio face.
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ClockFaceView(
-                    styleId: settings.clockStyleId,
-                    leftText: leftVal,
-                    rightText: rightVal,
-                    secondsText: now.second.toString().padLeft(2, '0'),
-                    badge: subBadge,
-                    accentColor: ClockFaceView.colorFromHex(settings.clockAccentColor),
-                    showSeconds: settings.clockShowSeconds && _showWallClock,
-                    showDate: settings.clockShowDate && _showWallClock,
-                    date: now,
-                    isDark: isDark,
                   ),
-                  if (widget.description.isNotEmpty || widget.projectName.isNotEmpty) ...[
-                    const SizedBox(height: 24),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: surfaceColor,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: borderColor),
-                      ),
-                      child: Row(
+                ),
+
+                // Center: user-customizable Clock Studio face.
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                      child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(width: 6, height: 6, decoration: BoxDecoration(color: colorScheme.primary, shape: BoxShape.circle)),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              widget.description.isNotEmpty ? widget.description : widget.projectName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: primaryTextColor, fontSize: 13, fontWeight: FontWeight.w600),
-                            ),
+                          ClockFaceView(
+                            styleId: settings.clockStyleId,
+                            leftText: leftVal,
+                            rightText: rightVal,
+                            secondsText: now.second.toString().padLeft(2, '0'),
+                            badge: subBadge,
+                            accentColor: ClockFaceView.colorFromHex(settings.clockAccentColor),
+                            showSeconds: settings.clockShowSeconds && _showWallClock,
+                            showDate: settings.clockShowDate && _showWallClock,
+                            date: now,
+                            isDark: isDark,
                           ),
+                          if (widget.description.isNotEmpty || widget.projectName.isNotEmpty) ...[
+                            const SizedBox(height: 20),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: surfaceColor,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: borderColor),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(width: 6, height: 6, decoration: BoxDecoration(color: colorScheme.primary, shape: BoxShape.circle)),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      widget.description.isNotEmpty ? widget.description : widget.projectName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: primaryTextColor, fontSize: 13, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
-                  ],
-                ],
-              ),
-            ),
-          ),
+                  ),
+                ),
 
-          // Bottom Calm Controls: Pause / Resume and Stop
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              minimum: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-              child: LayoutBuilder(
-                builder: (context, constraints) => Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth,
-                    ),
-                    child: Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: [
+                // Bottom Calm Controls: Pause / Resume and Stop
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth,
+                        ),
+                        child: Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: [
                   // Play / Pause Button
                   InkWell(
                     onTap: () {
@@ -369,7 +387,7 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                           Text(
                             isRunning ? 'Pause' : (isPaused ? 'Resume' : 'Start'),
                             style: TextStyle(
-                              color: isDark ? Colors.white : Special1Palette.primaryText,
+                              color: primaryTextColor,
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
                             ),
@@ -387,7 +405,7 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                             ref.read(settingsProvider).minSessionSeconds * 1000;
                         bool shouldClose;
                         if (widget.onStop != null) {
-                          shouldClose = await widget.onStop!();
+                          shouldClose = await widget.onStop!(context);
                         } else {
                           final state = ref.read(stopwatchEngineProvider);
                           if (state.elapsedMs < minDurationMs) {
@@ -466,11 +484,13 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                       ),
                     ),
                   ],
-                      ],
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ],

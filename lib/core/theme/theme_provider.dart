@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../settings/app_settings.dart';
+import 'app_colors.dart';
 
 enum AppThemeId {
   defaultDark,
@@ -276,22 +277,22 @@ const Map<AppThemeId, ThemePalette> themePalettes = {
     previewColors: [Color(0xFFFFFAE8), Color(0xFF855300), Color(0xFFD97706), Color(0xFF659A2D)],
   ),
   AppThemeId.pageClockClassic: ThemePalette(
-    background: Color(0xFFFFF4E6),
-    surface: Color(0xFFFFFAF3),
-    primary: Color(0xFFF97316),
-    onPrimary: Color(0xFF111827),
-    secondary: Color(0xFFC45A0E),
-    tertiary: Color(0xFFE6D5C0),
-    text: Color(0xFF111827),
-    textMuted: Color(0xFF586174),
-    outline: Color(0xFFE6D5C0),
-    ringTrack: Color(0xFFF1E5D6),
+    background: AppColors.pageClockCream,
+    surface: AppColors.pageClockSurface,
+    primary: AppColors.pageClockOrange,
+    onPrimary: AppColors.pageClockInk,
+    secondary: AppColors.pageClockSecondary,
+    tertiary: AppColors.pageClockBeige,
+    text: AppColors.pageClockInk,
+    textMuted: AppColors.pageClockTextMuted,
+    outline: AppColors.pageClockBeige,
+    ringTrack: AppColors.pageClockRingTrack,
     isDark: false,
     previewColors: [
-      Color(0xFFFFF4E6),
-      Color(0xFFF97316),
-      Color(0xFF111827),
-      Color(0xFFE6D5C0),
+      AppColors.pageClockCream,
+      AppColors.pageClockOrange,
+      AppColors.pageClockInk,
+      AppColors.pageClockBeige,
     ],
   ),
 };
@@ -306,6 +307,11 @@ final themeModeProvider = Provider<ThemeMode>((ref) {
   return themeId.palette.isDark ? ThemeMode.dark : ThemeMode.light;
 });
 
+Color _contrastOn(Color background) =>
+    ThemeData.estimateBrightnessForColor(background) == Brightness.dark
+        ? Colors.white
+        : const Color(0xFF111827);
+
 ThemeData appThemeDataFor(AppThemeId id) {
   final palette = id.palette;
   final scheme = palette.isDark
@@ -313,9 +319,9 @@ ThemeData appThemeDataFor(AppThemeId id) {
           primary: palette.primary,
           onPrimary: palette.onPrimary,
           secondary: palette.secondary,
-          onSecondary: palette.isDark ? const Color(0xFF10242A) : Colors.white,
+          onSecondary: _contrastOn(palette.secondary),
           tertiary: palette.tertiary,
-          onTertiary: palette.isDark ? const Color(0xFF1B2030) : Colors.white,
+          onTertiary: _contrastOn(palette.tertiary),
           surface: palette.surface,
           onSurface: palette.text,
           onSurfaceVariant: palette.textMuted,
@@ -327,9 +333,9 @@ ThemeData appThemeDataFor(AppThemeId id) {
           primary: palette.primary,
           onPrimary: palette.onPrimary,
           secondary: palette.secondary,
-          onSecondary: Colors.white,
+          onSecondary: _contrastOn(palette.secondary),
           tertiary: palette.tertiary,
-          onTertiary: Colors.white,
+          onTertiary: _contrastOn(palette.tertiary),
           surface: palette.surface,
           onSurface: palette.text,
           onSurfaceVariant: palette.textMuted,
@@ -338,14 +344,140 @@ ThemeData appThemeDataFor(AppThemeId id) {
           onError: Colors.white,
         );
 
+  final textTheme = TextTheme(
+    displayLarge: TextStyle(
+      color: palette.text,
+      fontSize: 36,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.8,
+      height: 1.15,
+    ),
+    displayMedium: TextStyle(
+      color: palette.text,
+      fontSize: 30,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.6,
+      height: 1.18,
+    ),
+    displaySmall: TextStyle(
+      color: palette.text,
+      fontSize: 26,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.4,
+      height: 1.22,
+    ),
+    headlineLarge: TextStyle(
+      color: palette.text,
+      fontSize: 24,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.4,
+      height: 1.25,
+    ),
+    headlineMedium: TextStyle(
+      color: palette.text,
+      fontSize: 21,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.3,
+      height: 1.28,
+    ),
+    headlineSmall: TextStyle(
+      color: palette.text,
+      fontSize: 18,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2,
+      height: 1.32,
+    ),
+    titleLarge: TextStyle(
+      color: palette.text,
+      fontSize: 18,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.2,
+      height: 1.32,
+    ),
+    titleMedium: TextStyle(
+      color: palette.text,
+      fontSize: 16,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.1,
+      height: 1.35,
+    ),
+    titleSmall: TextStyle(
+      color: palette.text,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.38,
+    ),
+    bodyLarge: TextStyle(
+      color: palette.text,
+      fontSize: 16,
+      fontWeight: FontWeight.w400,
+      height: 1.45,
+    ),
+    bodyMedium: TextStyle(
+      color: palette.text,
+      fontSize: 14,
+      fontWeight: FontWeight.w400,
+      height: 1.45,
+    ),
+    bodySmall: TextStyle(
+      color: palette.textMuted,
+      fontSize: 12,
+      fontWeight: FontWeight.w400,
+      height: 1.4,
+    ),
+    labelLarge: TextStyle(
+      color: palette.text,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.1,
+      height: 1.3,
+    ),
+    labelMedium: TextStyle(
+      color: palette.textMuted,
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.2,
+      height: 1.3,
+    ),
+    labelSmall: TextStyle(
+      color: palette.textMuted,
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.3,
+      height: 1.3,
+    ),
+  );
+
   return ThemeData(
     useMaterial3: true,
     brightness: palette.isDark ? Brightness.dark : Brightness.light,
     colorScheme: scheme,
+    textTheme: textTheme,
     scaffoldBackgroundColor: palette.background,
     canvasColor: palette.background,
     cardColor: palette.surface,
     dividerColor: palette.outline.withOpacity(0.65),
+    cardTheme: CardThemeData(
+      color: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: palette.outline.withOpacity(0.75)),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: palette.outline),
+      ),
+      titleTextStyle: textTheme.titleLarge,
+      contentTextStyle: textTheme.bodyMedium?.copyWith(color: palette.textMuted),
+    ),
     appBarTheme: AppBarTheme(
       backgroundColor: palette.background,
       foregroundColor: palette.text,
@@ -358,6 +490,26 @@ ThemeData appThemeDataFor(AppThemeId id) {
         fontWeight: FontWeight.w700,
         letterSpacing: -0.5,
       ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      indicatorColor: palette.primary.withOpacity(0.16),
+      elevation: 0,
+      iconTheme: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        return IconThemeData(
+          color: selected ? palette.primary : palette.textMuted,
+        );
+      }),
+      labelTextStyle: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        return TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? palette.primary : palette.textMuted,
+        );
+      }),
     ),
     bottomNavigationBarTheme: BottomNavigationBarThemeData(
       backgroundColor: palette.surface,
@@ -394,14 +546,19 @@ ThemeData appThemeDataFor(AppThemeId id) {
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: palette.surface,
-      contentTextStyle: TextStyle(color: palette.text),
+      contentTextStyle: textTheme.bodyMedium,
       behavior: SnackBarBehavior.floating,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: palette.outline),
+      ),
     ),
-    fontFamily: 'Inter',
   );
 }
 
 /// Palette for the signature cream-and-pastel wave theme.
+@Deprecated('Use Theme.of(context).colorScheme or ThemePalette instead.')
 class Special1Palette {
   static const Color background = Color(0xFFFFF8F3);
   static const Color cardBackground = Colors.white;

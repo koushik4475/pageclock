@@ -220,10 +220,14 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   Future<void> _handleSignOut() async {
     final auth = ref.read(authControllerProvider.notifier);
     if (auth.isTimerActive()) {
+      final colorScheme = Theme.of(context).colorScheme;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(AuthController.timerBlockedMessage),
-          backgroundColor: Colors.amber,
+        SnackBar(
+          content: Text(
+            AuthController.timerBlockedMessage,
+            style: TextStyle(color: colorScheme.onErrorContainer),
+          ),
+          backgroundColor: colorScheme.errorContainer,
         ),
       );
       return;
@@ -260,7 +264,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
               : ref.read(authControllerProvider).errorMessage ??
                   'Could not sign out. Please try again.',
         ),
-        backgroundColor: success ? null : Colors.red,
+        backgroundColor: success ? null : Theme.of(context).colorScheme.error,
       ),
     );
   }
@@ -311,15 +315,18 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
             fontSize: 22,
             fontWeight: FontWeight.w800,
             letterSpacing: -0.5,
-            color: isDark ? Colors.white : const Color(0xFF111827),
+            color: colorScheme.onSurface,
           ),
         ),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             // WORKSPACE Section
             _buildSectionHeader('WORKSPACE', isDark),
             _buildCard(
@@ -334,44 +341,6 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                       builder: (_) => const SubjectManagementScreen(),
                     ),
                   ),
-                ),
-                _buildDivider(isDark),
-                _buildTile(
-                  title: 'Workspace',
-                  subtitle: isUserScope ? 'Cloud Workspace' : 'Personal Workspace',
-                  isDark: isDark,
-                  onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          isUserScope
-                              ? 'Cloud-synced workspace is active.'
-                              : 'Personal offline workspace is active.',
-                        ),
-                        duration: const Duration(seconds: 2),
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
-                  },
-                ),
-                _buildDivider(isDark),
-                _buildTile(
-                  title: 'Your Plan',
-                  subtitle: isUserScope ? 'Cloud Sync (Free Account)' : 'Offline First (Local Storage)',
-                  isDark: isDark,
-                  onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          isUserScope
-                              ? 'Cloud Sync active. Sessions are backed up and synced to your account.'
-                              : 'Offline First plan active. 100% private with no paid tiers.',
-                        ),
-                        duration: const Duration(seconds: 2),
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
-                  },
                 ),
               ],
             ),
@@ -421,41 +390,11 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : const Color(0xFF111827),
+                          color: colorScheme.onSurface,
                         ),
                       ),
                       const SizedBox(height: 14),
-                      _buildProfileRow(
-                        'Account Mode',
-                        isUserScope ? 'Synced Account' : 'Local / Anonymous',
-                        isDark,
-                        onTap: CloudConfig.isEnabled
-                            ? () {
-                                if (isUserScope) {
-                                  showAccountMenuDialog(context);
-                                } else {
-                                  showSignInDialog(context);
-                                }
-                              }
-                            : null,
-                      ),
-                      const SizedBox(height: 10),
                       _buildProfileRow('Device Timezone', tzFormatted, isDark),
-                      const SizedBox(height: 10),
-                      _buildProfileRow(
-                        'Cloud Sync',
-                        isUserScope ? 'Synced to your account' : 'None (100% Private)',
-                        isDark,
-                        onTap: CloudConfig.isEnabled
-                            ? () {
-                                if (isUserScope) {
-                                  showAccountMenuDialog(context);
-                                } else {
-                                  showSignInDialog(context);
-                                }
-                              }
-                            : null,
-                      ),
                     ],
                   ),
                 ),
@@ -614,7 +553,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                       ? 'Checking GitHub Releases...'
                       : (_updateStatus ?? 'Installed version • Check for the latest release'),
                   isDark: isDark,
-                  onTap: _checkingForUpdates ? () {} : () => _checkForUpdates(context),
+                  onTap: _checkingForUpdates ? null : () => _checkForUpdates(context),
                 ),
                 if (_checkingForUpdates)
                   const Padding(
@@ -745,13 +684,28 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                   ),
                 ],
               ],
-              borderColor: const Color(0xFFEF4444).withOpacity(0.3),
+              borderColor: colorScheme.error.withOpacity(0.3),
             ),
             const SizedBox(height: 32),
 
-            if (isUserScope) ListTile(leading: const Icon(Icons.inbox_outlined),
-              title: const Text('Notifications'), subtitle: const Text('Messages from your administrators'),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClientInbox()))),
+            if (isUserScope) ...[
+              _buildSectionHeader('INBOX', isDark),
+              _buildCard(
+                isDark,
+                [
+                  _buildTile(
+                    title: 'Admin messages',
+                    subtitle: 'Messages from your administrators',
+                    isDark: isDark,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ClientInbox()),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
             if (adminAccess.valueOrNull == true) ...[
               const SizedBox(height: 32),
               _buildSectionHeader('ADMINISTRATION', isDark),
@@ -787,7 +741,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                           Icon(
                             isUserScope ? Icons.cloud_done_rounded : Icons.cloud_queue_rounded,
                             size: 24,
-                            color: isUserScope ? const Color(0xFF10B981) : (isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A)),
+                            color: isUserScope ? colorScheme.primary : colorScheme.onSurfaceVariant,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -799,7 +753,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                                   style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
-                                    color: isDark ? Colors.white : const Color(0xFF111827),
+                                    color: colorScheme.onSurface,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
@@ -809,7 +763,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                                       : 'All sessions are stored 100% locally on this device.',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                                    color: colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
@@ -843,8 +797,8 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                                 icon: const Icon(Icons.logout_rounded, size: 18),
                                 label: const Text('Sign Out'),
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFFEF4444).withOpacity(0.12),
-                                  foregroundColor: const Color(0xFFEF4444),
+                                  backgroundColor: colorScheme.errorContainer,
+                                  foregroundColor: colorScheme.onErrorContainer,
                                   elevation: 0,
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                   shape: RoundedRectangleBorder(
@@ -891,11 +845,14 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
             const SizedBox(height: 36),
           ],
         ),
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildSectionHeader(String title, bool isDark, {bool isDanger = false}) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(left: 4, bottom: 8),
       child: Text(
@@ -904,9 +861,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
           fontSize: 11,
           fontWeight: FontWeight.w800,
           letterSpacing: 1.2,
-          color: isDanger
-              ? const Color(0xFFEF4444)
-              : (isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A)),
+          color: isDanger ? colorScheme.error : colorScheme.onSurfaceVariant,
         ),
       ),
     );
@@ -940,8 +895,9 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     required String title,
     required String subtitle,
     required bool isDark,
-    required VoidCallback onTap,
+    VoidCallback? onTap,
   }) {
+    final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -956,7 +912,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : const Color(0xFF111827),
+                  color: colorScheme.onSurface,
                 ),
               ),
               const SizedBox(height: 3),
@@ -964,7 +920,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                 subtitle,
                 style: TextStyle(
                   fontSize: 12,
-                  color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
             ],
@@ -980,6 +936,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     required bool isDark,
     required VoidCallback onTap,
   }) {
+    final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -991,10 +948,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
             children: [
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFFEF4444),
+                  color: colorScheme.error,
                 ),
               ),
               const SizedBox(height: 3),
@@ -1002,7 +959,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                 subtitle,
                 style: TextStyle(
                   fontSize: 12,
-                  color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
             ],
@@ -1019,6 +976,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     required ValueChanged<bool> onChanged,
     required bool isDark,
   }) {
+    final colorScheme = Theme.of(context).colorScheme;
     final accent = ref.watch(appThemeIdProvider).palette.primary;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -1034,7 +992,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : const Color(0xFF111827),
+                    color: colorScheme.onSurface,
                   ),
                 ),
                 if (subtitle != null) ...[
@@ -1043,7 +1001,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
                     subtitle,
                     style: TextStyle(
                       fontSize: 11,
-                      color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1062,6 +1020,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   }
 
   Widget _buildProfileRow(String label, String value, bool isDark, {VoidCallback? onTap}) {
+    final colorScheme = Theme.of(context).colorScheme;
     final content = Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1069,29 +1028,37 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
           label,
           style: TextStyle(
             fontSize: 13,
-            color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+            color: colorScheme.onSurfaceVariant,
           ),
         ),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: isDark ? Colors.white : const Color(0xFF111827),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
               ),
-            ),
-            if (onTap != null) ...[
-              const SizedBox(width: 4),
-              Icon(
-                Icons.chevron_right,
-                size: 16,
-                color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
-              ),
+              if (onTap != null) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.chevron_right,
+                  size: 16,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ],
     );
@@ -1250,21 +1217,23 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Daily Goal (Minutes)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [15, 30, 45, 60, 90, 120].map((m) {
-            return RadioListTile<int>(
-              title: Text('$m minutes'),
-              value: m,
-              groupValue: selected,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(dailyGoalMinutes: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            );
-          }).toList(),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [15, 30, 45, 60, 90, 120].map((m) {
+              return RadioListTile<int>(
+                title: Text('$m minutes'),
+                value: m,
+                groupValue: selected,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(dailyGoalMinutes: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1276,21 +1245,23 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Streak Minimum Threshold'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [5, 10, 15, 20, 30].map((m) {
-            return RadioListTile<int>(
-              title: Text('$m minutes / day'),
-              value: m,
-              groupValue: selected,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(streakThresholdMinutes: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            );
-          }).toList(),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [5, 10, 15, 20, 30].map((m) {
+              return RadioListTile<int>(
+                title: Text('$m minutes / day'),
+                value: m,
+                groupValue: selected,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(streakThresholdMinutes: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1301,21 +1272,23 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Consistency Window'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [7, 30, 90].map((d) {
-            return RadioListTile<int>(
-              title: Text('$d days'),
-              value: d,
-              groupValue: settings.consistencyWindowDays,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(consistencyWindowDays: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            );
-          }).toList(),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [7, 30, 90].map((d) {
+              return RadioListTile<int>(
+                title: Text('$d days'),
+                value: d,
+                groupValue: settings.consistencyWindowDays,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(consistencyWindowDays: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1327,21 +1300,23 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Date Format'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: formats.map((fmt) {
-            return RadioListTile<String>(
-              title: Text(fmt),
-              value: fmt,
-              groupValue: settings.dateFormat,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(dateFormat: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            );
-          }).toList(),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: formats.map((fmt) {
+              return RadioListTile<String>(
+                title: Text(fmt),
+                value: fmt,
+                groupValue: settings.dateFormat,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(dateFormat: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1352,32 +1327,34 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Duration Format'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            RadioListTile<String>(
-              title: const Text('Digital (0:47:06)'),
-              value: 'digital',
-              groupValue: settings.durationFormat,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(durationFormat: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            ),
-            RadioListTile<String>(
-              title: const Text('Human (47m 6s)'),
-              value: 'human',
-              groupValue: settings.durationFormat,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(durationFormat: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RadioListTile<String>(
+                title: const Text('Digital (0:47:06)'),
+                value: 'digital',
+                groupValue: settings.durationFormat,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(durationFormat: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              ),
+              RadioListTile<String>(
+                title: const Text('Human (47m 6s)'),
+                value: 'human',
+                groupValue: settings.durationFormat,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(durationFormat: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1388,32 +1365,34 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('First Day of the Week'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            RadioListTile<int>(
-              title: const Text('Monday'),
-              value: DateTime.monday,
-              groupValue: settings.weekStartDay,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(weekStartDay: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            ),
-            RadioListTile<int>(
-              title: const Text('Sunday'),
-              value: DateTime.sunday,
-              groupValue: settings.weekStartDay,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(weekStartDay: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RadioListTile<int>(
+                title: const Text('Monday'),
+                value: DateTime.monday,
+                groupValue: settings.weekStartDay,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(weekStartDay: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              ),
+              RadioListTile<int>(
+                title: const Text('Sunday'),
+                value: DateTime.sunday,
+                groupValue: settings.weekStartDay,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(weekStartDay: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1424,21 +1403,23 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Minimum Session Duration'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [5, 10, 30, 60].map((sec) {
-            return RadioListTile<int>(
-              title: Text('$sec seconds'),
-              value: sec,
-              groupValue: settings.minSessionSeconds,
-              onChanged: (val) {
-                if (val != null) {
-                  ref.read(settingsProvider.notifier).update((s) => s.copyWith(minSessionSeconds: val));
-                  Navigator.pop(ctx);
-                }
-              },
-            );
-          }).toList(),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [5, 10, 30, 60].map((sec) {
+              return RadioListTile<int>(
+                title: Text('$sec seconds'),
+                value: sec,
+                groupValue: settings.minSessionSeconds,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref.read(settingsProvider.notifier).update((s) => s.copyWith(minSessionSeconds: val));
+                    Navigator.pop(ctx);
+                  }
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1471,7 +1452,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('PDF export failed: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('PDF export failed: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
         );
       }
     }
@@ -1509,7 +1493,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('JSON Export failed: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('JSON Export failed: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
         );
       }
     }
@@ -1531,7 +1518,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('CSV Export failed: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('CSV Export failed: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
         );
       }
     }
@@ -1569,46 +1559,14 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     }
   }
 
-  void _showPasteImportDialog(BuildContext context) {
-    final controller = TextEditingController();
-    showDialog(
+  Future<void> _showPasteImportDialog(BuildContext context) async {
+    final text = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Import Backup'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Paste JSON or CSV backup content below:'),
-            const SizedBox(height: 10),
-            TextField(
-              controller: controller,
-              maxLines: 8,
-              decoration: const InputDecoration(
-                hintText: '{"schema": 2, ...} or id,started_at_utc,...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final text = controller.text.trim();
-              Navigator.pop(ctx);
-              if (text.isNotEmpty) {
-                _processImportContent(context, text);
-              }
-            },
-            child: const Text('Import'),
-          ),
-        ],
-      ),
+      builder: (_) => const _PasteImportDialog(),
     );
+    if (text != null && text.isNotEmpty && mounted) {
+      await _processImportContent(context, text);
+    }
   }
 
   Future<void> _processImportContent(BuildContext context, String rawData) async {
@@ -1625,7 +1583,10 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
       if (!parsed.isValid) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Import failed: ${parsed.errorMessage}'), backgroundColor: Colors.red),
+            SnackBar(
+              content: Text('Import failed: ${parsed.errorMessage}'),
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
           );
         }
         return;
@@ -1641,7 +1602,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('CSV import failed: $error'),
-              backgroundColor: Colors.red,
+              backgroundColor: Theme.of(context).colorScheme.error,
             ),
           );
         }
@@ -1676,7 +1637,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Import failed: $error'),
-            backgroundColor: Colors.red,
+            backgroundColor: Theme.of(context).colorScheme.error,
           ),
         );
       }
@@ -1695,7 +1656,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Subject import failed: $error'),
-              backgroundColor: Colors.red,
+              backgroundColor: Theme.of(context).colorScheme.error,
             ),
           );
         }
@@ -1768,159 +1729,48 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
 
     if (!mounted) return;
 
-    final controller = TextEditingController();
-    bool canConfirm = false;
-
-    await showDialog(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Clear All Sessions?'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isUserScope
-                      ? 'This will permanently delete ${sessions.length} sessions ($hours h $mins m) from this browser and your account on all devices. Active timer will be cancelled. App settings will remain intact.'
-                      : 'This will permanently delete ${sessions.length} sessions ($hours h $mins m) from this browser. Active timer will be cancelled. App settings will remain intact.',
-                  style: const TextStyle(fontSize: 13, color: Color(0xFFEF4444)),
-                ),
-                const SizedBox(height: 14),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('Export backup first'),
-                  onPressed: () => _handleJsonExport(context),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Type confirm to continue:',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: 'confirm',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (text) {
-                    final matches = text.trim().toLowerCase() == 'confirm';
-                    if (matches != canConfirm) {
-                      setDialogState(() => canConfirm = matches);
-                    }
-                  },
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
-                onPressed: canConfirm
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await ref.read(stopwatchEngineProvider.notifier).cancel();
-                        await ref.read(sessionRepositoryProvider).hardDeleteAll();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('All sessions have been permanently cleared.')),
-                          );
-                        }
-                      }
-                    : null,
-                child: const Text('Clear All'),
-              ),
-            ],
-          );
-        },
+      builder: (ctx) => _ClearSessionsDialog(
+        sessionCount: sessions.length,
+        hours: hours,
+        mins: mins,
+        isUserScope: isUserScope,
+        onExportBackup: () => _handleJsonExport(ctx),
       ),
     );
+    if (confirmed != true || !mounted) return;
+
+    await ref.read(stopwatchEngineProvider.notifier).cancel();
+    await ref.read(sessionRepositoryProvider).hardDeleteAll();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('All sessions have been permanently cleared.')),
+      );
+    }
   }
 
   Future<void> _showResetAppConfirmation(BuildContext context) async {
     if (!mounted) return;
 
     final isUserScope = kIsWeb && ref.read(accountScopeProvider).isUser;
-    final controller = TextEditingController();
-    bool canConfirm = false;
-
-    await showDialog(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Reset App to Defaults?'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isUserScope
-                      ? 'WARNING: This wipes all sessions from this browser and your account on all devices, custom subjects, and resets all settings (theme, goals, pomodoro) to default factory state.'
-                      : 'WARNING: This wipes all sessions, custom subjects, and resets all settings (theme, goals, pomodoro) to default factory state.',
-                  style: const TextStyle(fontSize: 13, color: Color(0xFFEF4444), fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 14),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('Export backup first'),
-                  onPressed: () => _handleJsonExport(context),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Type confirm to continue:',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: 'confirm',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (text) {
-                    final matches = text.trim().toLowerCase() == 'confirm';
-                    if (matches != canConfirm) {
-                      setDialogState(() => canConfirm = matches);
-                    }
-                  },
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
-                onPressed: canConfirm
-                    ? () async {
-                        Navigator.pop(ctx);
-                        await ref.read(stopwatchEngineProvider.notifier).cancel();
-                        await ref.read(sessionRepositoryProvider).hardDeleteAll();
-                        await ref.read(settingsProvider.notifier).resetToDefaults();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('App has been reset to defaults.')),
-                          );
-                        }
-                      }
-                    : null,
-                child: const Text('Reset App'),
-              ),
-            ],
-          );
-        },
+      builder: (ctx) => _ResetAppDialog(
+        isUserScope: isUserScope,
+        onExportBackup: () => _handleJsonExport(ctx),
       ),
     );
+    if (confirmed != true || !mounted) return;
+
+    await ref.read(stopwatchEngineProvider.notifier).cancel();
+    await ref.read(sessionRepositoryProvider).hardDeleteAll();
+    await ref.read(settingsProvider.notifier).resetToDefaults();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('App has been reset to defaults.')),
+      );
+    }
   }
 
   Future<void> _showClockStudio(BuildContext context, AppSettings settings) async {
@@ -2466,6 +2316,240 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
         FilledButton(
           onPressed: _save,
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PasteImportDialog extends StatefulWidget {
+  const _PasteImportDialog();
+
+  @override
+  State<_PasteImportDialog> createState() => _PasteImportDialogState();
+}
+
+class _PasteImportDialogState extends State<_PasteImportDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Import Backup'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Paste JSON or CSV backup content below:'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _controller,
+              maxLines: 8,
+              decoration: const InputDecoration(
+                hintText: '{"schema": 2, ...} or id,started_at_utc,...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Import'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ClearSessionsDialog extends StatefulWidget {
+  const _ClearSessionsDialog({
+    required this.sessionCount,
+    required this.hours,
+    required this.mins,
+    required this.isUserScope,
+    required this.onExportBackup,
+  });
+
+  final int sessionCount;
+  final int hours;
+  final int mins;
+  final bool isUserScope;
+  final VoidCallback onExportBackup;
+
+  @override
+  State<_ClearSessionsDialog> createState() => _ClearSessionsDialogState();
+}
+
+class _ClearSessionsDialogState extends State<_ClearSessionsDialog> {
+  final _controller = TextEditingController();
+  bool _canConfirm = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Clear All Sessions?'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.isUserScope
+                  ? 'This will permanently delete ${widget.sessionCount} sessions (${widget.hours} h ${widget.mins} m) from this browser and your account on all devices. Active timer will be cancelled. App settings will remain intact.'
+                  : 'This will permanently delete ${widget.sessionCount} sessions (${widget.hours} h ${widget.mins} m) from this browser. Active timer will be cancelled. App settings will remain intact.',
+              style: TextStyle(fontSize: 13, color: colorScheme.error),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: const Text('Export backup first'),
+              onPressed: widget.onExportBackup,
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Type confirm to continue:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'confirm',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (text) {
+                final matches = text.trim().toLowerCase() == 'confirm';
+                if (matches != _canConfirm) {
+                  setState(() => _canConfirm = matches);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: colorScheme.error,
+            foregroundColor: colorScheme.onError,
+          ),
+          onPressed: _canConfirm ? () => Navigator.pop(context, true) : null,
+          child: const Text('Clear All'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ResetAppDialog extends StatefulWidget {
+  const _ResetAppDialog({
+    required this.isUserScope,
+    required this.onExportBackup,
+  });
+
+  final bool isUserScope;
+  final VoidCallback onExportBackup;
+
+  @override
+  State<_ResetAppDialog> createState() => _ResetAppDialogState();
+}
+
+class _ResetAppDialogState extends State<_ResetAppDialog> {
+  final _controller = TextEditingController();
+  bool _canConfirm = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Reset App to Defaults?'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.isUserScope
+                  ? 'WARNING: This wipes all sessions from this browser and your account on all devices, custom subjects, and resets all settings (theme, goals, pomodoro) to default factory state.'
+                  : 'WARNING: This wipes all sessions, custom subjects, and resets all settings (theme, goals, pomodoro) to default factory state.',
+              style: TextStyle(
+                fontSize: 13,
+                color: colorScheme.error,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: const Text('Export backup first'),
+              onPressed: widget.onExportBackup,
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Type confirm to continue:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'confirm',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (text) {
+                final matches = text.trim().toLowerCase() == 'confirm';
+                if (matches != _canConfirm) {
+                  setState(() => _canConfirm = matches);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: colorScheme.error,
+            foregroundColor: colorScheme.onError,
+          ),
+          onPressed: _canConfirm ? () => Navigator.pop(context, true) : null,
+          child: const Text('Reset App'),
         ),
       ],
     );

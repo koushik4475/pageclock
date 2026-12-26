@@ -80,7 +80,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
     final settings = ref.watch(settingsProvider);
     final now = DateTime.now();
@@ -148,15 +147,38 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         sortedEntries.where((entry) => entry.value > 0).toList();
     final totalMins = trackedEntries.fold<int>(0, (sum, entry) => sum + entry.value);
 
-    // Color palette from Toggl Track
+    // Color palette (visible on both light and dark surfaces)
     const palette = [
       Color(0xFFC084FC), // Lavender purple
       Color(0xFFFACC15), // Amber yellow
       Color(0xFF38BDF8), // Sky blue
-      Color(0xFFE2E8F0), // Platinum grey
+      Color(0xFF64748B), // Slate
       Color(0xFFF472B6), // Magenta pink
       Color(0xFF34D399), // Emerald
     ];
+
+    Color? parseHexColor(String value) {
+      final normalized = value.trim().replaceFirst('#', '');
+      if (normalized.length != 6 && normalized.length != 8) return null;
+      final parsed = int.tryParse(normalized, radix: 16);
+      if (parsed == null) return null;
+      return normalized.length == 6
+          ? Color(0xFF000000 | parsed)
+          : Color(parsed);
+    }
+
+    final tagColorsById = <String, Color>{
+      for (final tag in availableTags)
+        if (parseHexColor(tag.color) != null) tag.id: parseHexColor(tag.color)!,
+    };
+
+    Color colorForKey(String key) {
+      final subjectColor = tagColorsById[key];
+      if (subjectColor != null) return subjectColor;
+      if (key == '__untagged__') return colorScheme.onSurfaceVariant;
+      final hash = key.codeUnits.fold<int>(0, (h, c) => (h * 31 + c) & 0x7fffffff);
+      return palette[hash % palette.length];
+    }
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -176,7 +198,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           IconButton(
             icon: Icon(
               Icons.file_download_outlined,
-              color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+              color: colorScheme.onSurfaceVariant,
             ),
             tooltip: 'Export PDF Report',
             onPressed: () async {
@@ -205,7 +227,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           IconButton(
             icon: Icon(
               Icons.settings_outlined,
-              color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+              color: colorScheme.onSurfaceVariant,
             ),
             tooltip: 'Settings',
             onPressed: () {
@@ -243,27 +265,17 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surface,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: colorScheme.outline,
-                      ),
-                    ),
-                    child: Icon(
-                      Icons.filter_alt_outlined,
-                      size: 16,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
+                  Icon(
+                    Icons.filter_alt_outlined,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
                   ),
+                  const SizedBox(width: 10),
+                  _buildFilterPill('This week', colorScheme),
                   const SizedBox(width: 8),
-                  _buildFilterPill('This week', isDark, colorScheme),
+                  _buildFilterPill('This month', colorScheme),
                   const SizedBox(width: 8),
-                  _buildFilterPill('This month', isDark, colorScheme),
-                  const SizedBox(width: 8),
-                  _buildFilterPill('All time', isDark, colorScheme),
+                  _buildFilterPill('All time', colorScheme),
                 ],
               ),
             ),
@@ -295,7 +307,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.2,
-                            color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                            color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ),
@@ -318,7 +330,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.2,
-                      color: isDark ? const Color(0xFF71717A) : const Color(0xFFA1A1AA),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -329,7 +341,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       fontWeight: FontWeight.w800,
                       letterSpacing: -1.0,
                       fontFeatures: const [FontFeature.tabularFigures()],
-                      color: isDark ? Colors.white : const Color(0xFF111827),
+                      color: colorScheme.onSurface,
                     ),
                   ),
                 ],
@@ -357,7 +369,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1.2,
-                      color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -382,7 +394,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 : 'No sessions recorded for this period',
                             style: TextStyle(
                               fontSize: 12,
-                              color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                              color: colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ],
@@ -404,7 +416,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 startDegreeOffset: -90,
                                 sections: List.generate(trackedEntries.length, (i) {
                                   final entry = trackedEntries[i];
-                                  final color = palette[i % palette.length];
+                                  final color = colorForKey(entry.key);
                                   return PieChartSectionData(
                                     value: entry.value.toDouble(),
                                     color: color,
@@ -424,7 +436,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     fontSize: 22,
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: -0.5,
-                                    color: isDark ? Colors.white : const Color(0xFF111827),
+                                    color: colorScheme.onSurface,
                                   ),
                                 ),
                                 Text(
@@ -432,7 +444,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
-                                    color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                                    color: colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
@@ -441,8 +453,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 24),
-
                   ],
                   if (sortedEntries.isNotEmpty) ...[
                     const SizedBox(height: 24),
@@ -450,7 +460,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     // in the selected reporting period.
                     ...List.generate(sortedEntries.length, (i) {
                       final entry = sortedEntries[i];
-                      final color = palette[i % palette.length];
+                      final color = colorForKey(entry.key);
                       final h = (entry.value / 60.0).toStringAsFixed(1);
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6.0),
@@ -473,7 +483,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
-                                  color: isDark ? Colors.white : const Color(0xFF111827),
+                                  color: colorScheme.onSurface,
                                 ),
                               ),
                             ),
@@ -482,7 +492,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                                color: colorScheme.onSurfaceVariant,
                               ),
                             ),
                           ],
@@ -500,7 +510,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     );
   }
 
-  Widget _buildFilterPill(String title, bool isDark, ColorScheme colorScheme) {
+  Widget _buildFilterPill(String title, ColorScheme colorScheme) {
     final isSelected = _selectedFilter == title;
     return InkWell(
       onTap: () => setState(() => _selectedFilter = title),
