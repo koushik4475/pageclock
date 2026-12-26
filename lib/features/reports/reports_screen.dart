@@ -218,7 +218,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Export failed: $e'), backgroundColor: Colors.red),
+                    SnackBar(
+                      content: Text(
+                        'Export failed: $e',
+                        style: TextStyle(color: colorScheme.onError),
+                      ),
+                      backgroundColor: colorScheme.error,
+                    ),
                   );
                 }
               }

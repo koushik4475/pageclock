@@ -45,16 +45,18 @@ class ContributionHeatmap extends StatelessWidget {
     // weeksToShow weeks ago Sunday
     final currentWeekday =
         today.weekday % 7; // Sunday is 0, Monday is 1, ..., Saturday is 6
-    final thisSunday = today.subtract(Duration(days: currentWeekday));
-    final startDate =
-        thisSunday.subtract(Duration(days: (weeksToShow - 1) * 7));
+    final thisSunday =
+        DateTime(today.year, today.month, today.day - currentWeekday);
+    final startDate = DateTime(
+        thisSunday.year, thisSunday.month, thisSunday.day - (weeksToShow - 1) * 7);
 
     // Group weeks
     final List<List<DateTime>> weeks = [];
     for (int w = 0; w < weeksToShow; w++) {
       final List<DateTime> weekDays = [];
       for (int d = 0; d < 7; d++) {
-        final day = startDate.add(Duration(days: (w * 7) + d));
+        final day = DateTime(
+            startDate.year, startDate.month, startDate.day + (w * 7) + d);
         weekDays.add(day);
       }
       weeks.add(weekDays);

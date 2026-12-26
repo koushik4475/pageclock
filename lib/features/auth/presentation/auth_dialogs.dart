@@ -369,11 +369,12 @@ class _OtpVerificationDialogState
     if (mounted) {
       setState(() => _isVerifying = false);
       if (success) {
+        final coordinator = ref.read(syncCoordinatorProvider.notifier);
+        final rootContext = Navigator.of(context, rootNavigator: true).context;
         Navigator.of(context).pop();
         // Check if guest import is prompted
-        final coordinator = ref.read(syncCoordinatorProvider.notifier);
-        if (coordinator.shouldPromptGuestImport()) {
-          final choice = await showGuestImportDialog(context);
+        if (coordinator.shouldPromptGuestImport() && rootContext.mounted) {
+          final choice = await showGuestImportDialog(rootContext);
           if (choice != null) {
             await coordinator.handleGuestImport(choice);
           }
@@ -482,8 +483,11 @@ class _OtpVerificationDialogState
               ),
             ],
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
@@ -764,23 +768,27 @@ class AccountMenuDialog extends ConsumerWidget {
                 );
 
                 if (confirmed == true && context.mounted) {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final errorColor = theme.colorScheme.error;
+                  final onErrorColor = theme.colorScheme.onError;
                   Navigator.of(context).pop();
                   final success = await auth.deleteAccount();
-                  if (context.mounted) {
-                    if (success) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Your account and all cloud data have been permanently deleted.'),
+                  if (success) {
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text('Your account and all cloud data have been permanently deleted.'),
+                      ),
+                    );
+                  } else {
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Could not delete account. Please check your connection and try again.',
+                          style: TextStyle(color: onErrorColor),
                         ),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Could not delete account. Please check your connection and try again.'),
-                          backgroundColor: theme.colorScheme.error,
-                        ),
-                      );
-                    }
+                        backgroundColor: errorColor,
+                      ),
+                    );
                   }
                 }
               },

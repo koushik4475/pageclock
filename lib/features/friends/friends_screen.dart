@@ -879,7 +879,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
                           onPressed: (code.isEmpty || busyAction) ? null : () => _requestByCode(code),
                           style: FilledButton.styleFrom(
                             backgroundColor: accent,
-                            foregroundColor: Colors.white,
+                            foregroundColor: cs.onPrimary,
                             minimumSize: const Size(0, 32),
                             padding: const EdgeInsets.symmetric(horizontal: 14),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -1473,7 +1473,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
                     onPressed: focusLoaded ? _saveFocus : null,
                     style: FilledButton.styleFrom(
                       backgroundColor: accent,
-                      foregroundColor: Colors.white,
+                      foregroundColor: cs.onPrimary,
                       minimumSize: const Size.fromHeight(40),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
@@ -1679,23 +1679,51 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
         future: profile,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
+            return SafeArea(
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: IconButton(
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: Icon(Icons.arrow_back_rounded, color: textPrimary),
+                    ),
+                  ),
+                  const Center(child: CircularProgressIndicator()),
+                ],
+              ),
+            );
           }
           if (snapshot.hasError || snapshot.data == null) {
             return SafeArea(
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Unable to load this friend profile.', style: TextStyle(color: textPrimary)),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: () => setState(_reload),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Retry'),
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: IconButton(
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: Icon(Icons.arrow_back_rounded, color: textPrimary),
                     ),
-                  ],
-                ),
+                  ),
+                  Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('Unable to load this friend profile.', style: TextStyle(color: textPrimary)),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          onPressed: () => setState(_reload),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             );
           }

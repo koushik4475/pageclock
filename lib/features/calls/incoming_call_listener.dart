@@ -943,8 +943,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         // Alive full-screen incoming call screen (ABOVE all routes!).
         if (activeRing)
           Positioned.fill(
-            child: Material(
-              color: CallTheme.bg,
+            child: PopScope(
+              canPop: false,
+              child: Material(
+                color: CallTheme.bg,
               child: CallAmbientBackdrop(
                 avatarUrl: _callerAvatar,
                 tint: CallTheme.accent,
@@ -1165,6 +1167,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                   ),
                 ),
               ),
+            ),
             ),
           ),
       ],

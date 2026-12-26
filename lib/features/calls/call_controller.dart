@@ -420,7 +420,7 @@ class CallController extends ChangeNotifier {
 
       try {
         await room.localParticipant?.setMicrophoneEnabled(
-          true,
+          !muted,
           audioCaptureOptions: _captureOptions(noiseCancellation),
         );
       } catch (e) {

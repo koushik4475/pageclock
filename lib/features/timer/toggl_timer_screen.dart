@@ -2679,10 +2679,20 @@ class _AddEntryModalState extends ConsumerState<_AddEntryModal> {
 
     FocusScope.of(context).unfocus();
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
 
-    await ref.read(sessionRepositoryProvider).saveSession(session);
-    if (mounted) {
-      Navigator.pop(context, (mins: mins, project: _selectedProj));
+    try {
+      await ref.read(sessionRepositoryProvider).saveSession(session);
+      if (mounted) {
+        Navigator.pop(context, (mins: mins, project: _selectedProj));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save session: $e')),
+        );
+      }
     }
   }
 
