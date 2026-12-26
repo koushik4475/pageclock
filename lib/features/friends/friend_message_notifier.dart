@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,7 @@ import '../../core/services/completion_sound_service.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/push_token_service.dart';
 import '../../core/settings/app_settings.dart';
+import '../calls/call_controller.dart';
 import 'friend_unread_provider.dart';
 
 /// Listens for incoming friend chat messages and friend requests and raises a
@@ -23,6 +26,7 @@ class FriendMessageNotifier extends StatefulWidget {
 class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     with WidgetsBindingObserver {
   RealtimeChannel? _channel;
+  StreamSubscription<AuthState>? _authSub;
   String? _userId;
   bool _appResumed = true;
   static const int _maxSeenEntries = 500;
@@ -42,6 +46,17 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     WidgetsBinding.instance.addObserver(this);
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null) _appResumed = state == AppLifecycleState.resumed;
+    _listenAuthChanges();
+  }
+
+  void _listenAuthChanges() {
+    try {
+      _authSub ??= Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+        if (mounted) _syncSubscription();
+      });
+    } catch (_) {
+      // Safe no-op if Supabase is not initialized (e.g., widget tests).
+    }
   }
 
   @override
@@ -89,12 +104,21 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
   }
 
   void _syncSubscription() {
-    final uid = Supabase.instance.client.auth.currentUser?.id;
+    String? uid;
+    try {
+      uid = Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return;
+    }
     if (uid == _userId) return;
     _unsubscribe();
+    _seenIds.clear();
+    _seenRequestKeys.clear();
+    _nameCache.clear();
+    _lastChimeAt = null;
     _userId = uid;
+    _safeUnreadNotifier()?.reset();
     if (uid == null) {
-      _safeUnreadNotifier()?.reset();
       return;
     }
 
@@ -132,10 +156,39 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
             oldRecord: payload.oldRecord,
           ),
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'friend_links',
+          callback: (payload) => _onFriendLinkDeleted(payload.oldRecord),
+        )
         .subscribe();
   }
 
+  String? _activeFriendId() {
+    if (!mounted) return null;
+    try {
+      return ProviderScope.containerOf(context, listen: false)
+          .read(friendUnreadProvider)
+          .activeFriendId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _onFriendLinkDeleted(Map<String, dynamic> oldRecord) {
+    final myUserId = _userId;
+    if (myUserId == null) return;
+    final userA = oldRecord['user_a'] as String?;
+    final userB = oldRecord['user_b'] as String?;
+    if (userA != null || userB != null) {
+      if (userA != myUserId && userB != myUserId) return;
+    }
+    _safeUnreadNotifier()?.refreshFromServer();
+  }
+
   Future<String> _lookupDisplayName(String userId, String fallback) async {
+    final reqUid = _userId;
     final cached = _nameCache[userId];
     final now = DateTime.now();
     if (cached != null && now.difference(cached.at) < _nameCacheTtl) {
@@ -148,7 +201,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
           .eq('user_id', userId)
           .maybeSingle();
       final fetched = (row?['display_name'] as String?)?.trim();
-      if (fetched != null && fetched.isNotEmpty) {
+      if (fetched != null && fetched.isNotEmpty && _userId == reqUid) {
         _nameCache[userId] = (name: fetched, at: now);
         return fetched;
       }
@@ -184,6 +237,8 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
   }
 
   Future<void> _onIncoming(Map<String, dynamic> record) async {
+    final uid = _userId;
+    if (uid == null) return;
     final id = record['id'] as String?;
     final sender = record['sender'] as String?;
     if (id == null || sender == null || !_seenIds.add(id)) return;
@@ -192,10 +247,16 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     }
     // Always update unread count badge even if alerts are muted or app is paused.
     _safeUnreadNotifier()?.incrementFrom(sender);
+    if (_activeFriendId() == sender) return;
+    if (CallController.instance.hasActiveCall) return;
     if (!_notificationsEnabled()) return;
     if (_isAndroid && !_appResumed) return;
 
     final friendName = await _lookupDisplayName(sender, 'a friend');
+    if (!mounted || _userId != uid) return;
+    if (_activeFriendId() == sender) return;
+    if (CallController.instance.hasActiveCall) return;
+    if (!_notificationsEnabled()) return;
 
     if (_isAndroid) {
       await NotificationService.showFriendMessageAlert(friendName: friendName);
@@ -222,13 +283,17 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
   }) async {
     final myUserId = _userId;
     if (myUserId == null) return;
-    if (record['status'] != 'pending') return;
-    if (oldRecord != null && oldRecord['status'] == 'pending') return;
-    final requester = record['requester'] as String?;
     final userA = record['user_a'] as String?;
     final userB = record['user_b'] as String?;
-    if (requester == null || requester == myUserId) return;
     if (userA != myUserId && userB != myUserId) return;
+    if (record['status'] != 'pending') {
+      // Non-pending update (accepted/declined/blocked) — keep request count synced across devices.
+      _safeUnreadNotifier()?.refreshFromServer();
+      return;
+    }
+    if (oldRecord != null && oldRecord['status'] == 'pending') return;
+    final requester = record['requester'] as String?;
+    if (requester == null || requester == myUserId) return;
 
     final updatedAt = (record['updated_at'] as String?) ?? '';
     final key = '$userA:$userB:$requester:$updatedAt';
@@ -237,10 +302,14 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
       _seenRequestKeys.remove(_seenRequestKeys.first);
     }
     _safeUnreadNotifier()?.refreshFromServer();
+    if (CallController.instance.hasActiveCall) return;
     if (!_notificationsEnabled()) return;
     if (_isAndroid && !_appResumed) return;
 
     final senderName = await _lookupRequestSenderName(requester, 'Someone');
+    if (!mounted || _userId != myUserId) return;
+    if (CallController.instance.hasActiveCall) return;
+    if (!_notificationsEnabled()) return;
 
     if (_isAndroid) {
       await NotificationService.showFriendRequestAlert(
@@ -274,6 +343,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _authSub?.cancel();
     _unsubscribe();
     super.dispose();
   }

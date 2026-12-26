@@ -112,21 +112,35 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       format: settings.durationFormat,
     );
 
-    // Reports are grouped by the user's currently available (non-archived) tags.
+    // Reports are grouped by the user's currently available (non-archived) tags,
+    // matching both tag.id and display name (legacy sessions stored names).
     final availableTags =
         ref.watch(activeSubjectsProvider).valueOrNull ?? const [];
     final tagNamesById = {
       for (final tag in availableTags) tag.id: tag.name,
     };
-    final Map<String, int> distribution = {
+    final tagIdByLowerName = {
+      for (final tag in availableTags) tag.name.trim().toLowerCase(): tag.id,
+    };
+    final Map<String, int> rawMsByKey = {
       for (final tag in availableTags) tag.id: 0,
     };
     for (final session in filteredSessions) {
-      final tagId = session.subjectId;
-      if (tagId == null || !distribution.containsKey(tagId)) continue;
-      final mins = (focusedDurationFor(session) / 60000).round();
-      distribution[tagId] = distribution[tagId]! + mins;
+      final raw = session.subjectId?.trim();
+      final key = (raw == null || raw.isEmpty)
+          ? '__untagged__'
+          : rawMsByKey.containsKey(raw)
+              ? raw
+              : tagIdByLowerName[raw.toLowerCase()] ?? '__untagged__';
+      rawMsByKey[key] = (rawMsByKey[key] ?? 0) + focusedDurationFor(session);
     }
+    if ((rawMsByKey['__untagged__'] ?? 0) > 0) {
+      tagNamesById['__untagged__'] = 'Untagged / Other';
+    }
+    final Map<String, int> distribution = {
+      for (final entry in rawMsByKey.entries)
+        entry.key: (entry.value / 60000).round(),
+    };
 
     final sortedEntries = distribution.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -272,15 +286,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'TRACKED HOURS ($_selectedFilter.toUpperCase())',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.2,
-                          color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                      Flexible(
+                        child: Text(
+                          'TRACKED HOURS (${_selectedFilter.toUpperCase()})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.2,
+                            color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF71717A),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         '${filteredSessions.length} SESSIONS',
                         style: TextStyle(

@@ -1,4 +1,4 @@
-// Privacy-safe FCM HTTP v1 push sender for friend_chat_messages and friend_links INSERT webhooks.
+// Privacy-safe FCM HTTP v1 push sender for friend_chat_messages and friend_links webhooks.
 // Never includes the message body — only "You have a message from <Friend Name>" or
 // "<Friend Name> sent you a friend request".
 //
@@ -17,10 +17,47 @@ function base64UrlEncode(data: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+function isStaleFcmTokenError(status: number, text: string): boolean {
+  if (status === 404 || status === 410) return true;
+  const upper = text.toUpperCase();
+  if (upper.includes("UNREGISTERED") || upper.includes("NOT_FOUND")) return true;
+  if (status === 400) {
+    const lower = text.toLowerCase();
+    return (
+      lower.includes("not a valid fcm registration token") ||
+      lower.includes("registration token is not a valid") ||
+      lower.includes("invalid registration token") ||
+      lower.includes("mismatched_credential") ||
+      lower.includes("senderid mismatch")
+    );
+  }
+  return false;
+}
+
+let cachedOAuth: { token: string; expiresAt: number } | null = null;
+
 async function getGoogleAccessToken(sa: {
   client_email: string;
   private_key: string;
 }): Promise<string> {
+  if (cachedOAuth && Date.now() < cachedOAuth.expiresAt) {
+    return cachedOAuth.token;
+  }
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(
     new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })),
@@ -38,6 +75,7 @@ async function getGoogleAccessToken(sa: {
   );
   const unsigned = `${header}.${payload}`;
   const pemBody = sa.private_key
+    .replace(/\\n/g, "\n")
     .replace(/-----BEGIN PRIVATE KEY-----/, "")
     .replace(/-----END PRIVATE KEY-----/, "")
     .replace(/\s+/g, "");
@@ -60,6 +98,7 @@ async function getGoogleAccessToken(sa: {
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    signal: AbortSignal.timeout(5000),
     body: new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion: jwt,
@@ -67,7 +106,9 @@ async function getGoogleAccessToken(sa: {
   });
   if (!res.ok) throw new Error(`OAuth token failed: ${res.status}`);
   const data = await res.json();
-  return data.access_token as string;
+  const token = String(data.access_token);
+  cachedOAuth = { token, expiresAt: Date.now() + 50 * 60 * 1000 };
+  return token;
 }
 
 Deno.serve(async (req) => {
@@ -76,14 +117,25 @@ Deno.serve(async (req) => {
   }
 
   const expectedSecret = Deno.env.get("PUSH_WEBHOOK_SECRET");
-  if (!expectedSecret || req.headers.get("x-webhook-secret") !== expectedSecret) {
+  const providedSecret = req.headers.get("x-webhook-secret") ?? "";
+  if (!expectedSecret || !providedSecret || !(await constantTimeEqual(providedSecret, expectedSecret))) {
     return new Response("Unauthorized", { status: 401 });
   }
 
   try {
     const body = await req.json();
+    const eventType = typeof body?.type === "string" ? body.type.toUpperCase() : "";
+    if (eventType === "DELETE") {
+      return Response.json({ skipped: true, reason: "delete event" });
+    }
+
+    const table = body?.table;
+    if (table !== "friend_links" && table !== "friend_chat_messages") {
+      return Response.json({ skipped: true, reason: "unsupported table" });
+    }
+
     const record = body?.record ?? body;
-    const isFriendRequest = body?.table === "friend_links";
+    const isFriendRequest = table === "friend_links";
 
     let sender: string | undefined;
     let recipient: string | undefined;
@@ -92,8 +144,11 @@ Deno.serve(async (req) => {
       if (record?.status !== "pending") {
         return Response.json({ skipped: true, reason: "friend link not pending" });
       }
-      if (body?.type === "UPDATE" && body?.old_record?.status === "pending") {
-        return Response.json({ skipped: "already_pending" });
+      if (eventType === "UPDATE") {
+        const oldStatus = body?.old_record?.status;
+        if (typeof oldStatus !== "string" || oldStatus === "pending") {
+          return Response.json({ skipped: true, reason: "status did not transition to pending" });
+        }
       }
       sender = record?.requester;
       const userA: string | undefined = record?.user_a;
@@ -102,6 +157,9 @@ Deno.serve(async (req) => {
         recipient = userA === sender ? userB : userA;
       }
     } else {
+      if (eventType && eventType !== "INSERT") {
+        return Response.json({ skipped: true, reason: "non-insert chat event" });
+      }
       sender = record?.sender;
       recipient = record?.recipient;
     }
@@ -110,9 +168,12 @@ Deno.serve(async (req) => {
       return Response.json({ skipped: true, reason: "invalid sender/recipient" });
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim();
     const saRaw = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
+    if (!supabaseUrl || !serviceRoleKey) {
+      return Response.json({ error: "Server configuration error" }, { status: 500 });
+    }
     if (!saRaw) {
       return Response.json({ error: "FCM_SERVICE_ACCOUNT_JSON not configured" }, { status: 500 });
     }
@@ -120,7 +181,10 @@ Deno.serve(async (req) => {
 
     const admin = createClient(supabaseUrl, serviceRoleKey);
 
-    const [{ data: senderProfile }, { data: tokenRows }] = await Promise.all([
+    const [
+      { data: senderProfile, error: profileErr },
+      { data: tokenRows, error: tokenErr },
+    ] = await Promise.all([
       admin
         .from("friend_profiles")
         .select("display_name")
@@ -130,8 +194,14 @@ Deno.serve(async (req) => {
         .from("user_push_tokens")
         .select("token")
         .eq("user_id", recipient)
+        .order("updated_at", { ascending: false })
         .limit(50),
     ]);
+
+    if (profileErr || tokenErr) {
+      console.error("send-friend-push db error:", { profileErr, tokenErr });
+      return Response.json({ error: "Database query failed" }, { status: 500 });
+    }
 
     const tokens = (tokenRows ?? []).map((r: { token: string }) => r.token);
     if (tokens.length === 0) {
@@ -185,14 +255,12 @@ Deno.serve(async (req) => {
         if (fcmRes.ok) {
           return { token, outcome: "sent" as const };
         }
-        if (fcmRes.status === 404 || fcmRes.status === 410) {
-          return { token, outcome: "stale" as const };
+        const errText = await fcmRes.text().catch(() => "");
+        if (fcmRes.status === 401) {
+          cachedOAuth = null;
         }
-        if (fcmRes.status === 400) {
-          const errText = await fcmRes.text().catch(() => "");
-          if (errText.includes("INVALID_ARGUMENT") || errText.includes("UNREGISTERED")) {
-            return { token, outcome: "stale" as const };
-          }
+        if (isStaleFcmTokenError(fcmRes.status, errText)) {
+          return { token, outcome: "stale" as const };
         }
         return { token, outcome: "failed" as const };
       }),
@@ -206,15 +274,19 @@ Deno.serve(async (req) => {
     }
 
     if (staleTokens.length > 0) {
-      await admin
+      const { error: deleteErr } = await admin
         .from("user_push_tokens")
         .delete()
         .eq("user_id", recipient)
         .in("token", staleTokens);
+      if (deleteErr) {
+        console.error("send-friend-push stale token cleanup failed:", deleteErr);
+      }
     }
 
     return Response.json({ sent, cleaned: staleTokens.length });
   } catch (err) {
-    return Response.json({ error: String(err) }, { status: 500 });
+    console.error("send-friend-push error:", err);
+    return Response.json({ error: "Internal push error" }, { status: 500 });
   }
 });

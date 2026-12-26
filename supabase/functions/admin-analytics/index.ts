@@ -1,14 +1,27 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const allowedOrigins = (Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-const cors = (origin: string | null) => ({
-  "Access-Control-Allow-Origin": origin && (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) ? origin : "",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Vary": "Origin",
-});
+const allowedOrigins = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
+  .split(",")
+  .map((v) => v.trim())
+  .filter(Boolean);
+
+const cors = (origin: string | null): Record<string, string> => {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+  if (origin && allowedOrigins.includes(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+};
+
 const json = (body: unknown, status: number, headers: HeadersInit) =>
-  new Response(JSON.stringify(body), { status, headers: { ...headers, "content-type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...headers, "content-type": "application/json" },
+  });
 
 const dayKey = (timestampMs: number, offsetMinutes: number) => {
   const d = new Date(timestampMs + offsetMinutes * 60_000);
@@ -115,7 +128,6 @@ function addIntervalByLocalDay(
   }
 }
 
-
 function streaks(daily: Map<string, number>, today: string) {
   const threshold = 10 * 60_000;
   const active = (key: string) => (daily.get(key) ?? 0) >= threshold;
@@ -143,34 +155,84 @@ function streaks(daily: Map<string, number>, today: string) {
   return { currentStreak: current, bestStreak: best };
 }
 
+async function fetchUserIdSet(
+  admin: ReturnType<typeof createClient>,
+  table: "client_blocks" | "admin_allowlist",
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  let cursor: string | null = null;
+  for (;;) {
+    let query = admin
+      .from(table)
+      .select("user_id")
+      .order("user_id", { ascending: true })
+      .limit(1000);
+    if (cursor) query = query.gt("user_id", cursor);
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    for (const row of data) {
+      if (row.user_id) ids.add(String(row.user_id));
+    }
+    cursor = String(data[data.length - 1].user_id);
+    if (data.length < 1000) break;
+  }
+  return ids;
+}
+
 Deno.serve(async (req) => {
   const headers = cors(req.headers.get("origin"));
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
 
   const authorization = req.headers.get("authorization") ?? "";
-  const token = authorization.replace(/^Bearer\s+/i, "");
+  if (!/^Bearer\s+/i.test(authorization)) {
+    return json({ error: "Unauthorized" }, 401, headers);
+  }
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!token) return json({ error: "Unauthorized" }, 401, headers);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const userClient = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const url = Deno.env.get("SUPABASE_URL")?.trim();
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")?.trim();
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim();
+  if (!url || !anonKey || !serviceKey) {
+    return json({ error: "Server configuration error" }, 500, headers);
+  }
+
+  const userClient = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
   const { data: { user }, error: authError } = await userClient.auth.getUser(token);
   if (authError || !user) return json({ error: "Unauthorized" }, 401, headers);
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data: role, error: roleError } = await admin
-    .from("admin_allowlist")
-    .select("user_id")
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (roleError) return json({ error: "Could not verify administrator access" }, 500, headers);
-  if (!role) return json({ isAdmin: false, error: "Forbidden" }, 403, headers);
+  const admin = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const [
+    { data: role, error: roleError },
+    { data: callerBlock, error: blockCheckError },
+  ] = await Promise.all([
+    admin.from("admin_allowlist").select("user_id").eq("user_id", user.id).maybeSingle(),
+    admin.from("client_blocks").select("user_id").eq("user_id", user.id).maybeSingle(),
+  ]);
+  if (roleError || blockCheckError) {
+    return json({ error: "Could not verify administrator access" }, 500, headers);
+  }
+  if (!role || callerBlock) return json({ isAdmin: false, error: "Forbidden" }, 403, headers);
 
-  const body = await req.json().catch(() => ({}));
-  if (body?.action === "access") return json({ isAdmin: true }, 200, headers);
-  if (body?.action !== "dashboard") return json({ error: "Unsupported action" }, 400, headers);
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return json({ error: "Invalid JSON body" }, 400, headers);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return json({ error: "Malformed JSON body" }, 400, headers);
+  }
+
+  if (body.action === "access") return json({ isAdmin: true }, 200, headers);
+  if (body.action !== "dashboard") return json({ error: "Unsupported action" }, 400, headers);
 
   try {
     const authUsers: Record<string, any> = {};
@@ -181,26 +243,38 @@ Deno.serve(async (req) => {
       if (data.users.length < 1000) break;
     }
 
+    const [blockedIds, adminIds] = await Promise.all([
+      fetchUserIdSet(admin, "client_blocks"),
+      fetchUserIdSet(admin, "admin_allowlist"),
+    ]);
+
     const signupCountries = new Map<string, Record<string, unknown>>();
-    for (let offset = 0; ; offset += 1000) {
-      const { data: countryRows, error: countryError } = await admin
+    let countryCursor: string | null = null;
+    for (;;) {
+      let query = admin
         .from("signup_country_capture")
         .select("user_id, country_code, country_name, detected_at")
         .order("user_id", { ascending: true })
-        .range(offset, offset + 999);
+        .limit(1000);
+      if (countryCursor) query = query.gt("user_id", countryCursor);
+      const { data: countryRows, error: countryError } = await query;
       if (countryError) throw countryError;
       if (!countryRows || countryRows.length === 0) break;
       for (const row of countryRows) signupCountries.set(String(row.user_id), row);
+      countryCursor = String(countryRows[countryRows.length - 1].user_id);
       if (countryRows.length < 1000) break;
     }
 
     const friendCodeMap = new Map<string, string>();
-    for (let offset = 0; ; offset += 1000) {
-      const { data: profileRows, error: profileError } = await admin
+    let profileCursor: string | null = null;
+    for (;;) {
+      let query = admin
         .from("friend_profiles")
         .select("user_id, friend_code")
         .order("user_id", { ascending: true })
-        .range(offset, offset + 999);
+        .limit(1000);
+      if (profileCursor) query = query.gt("user_id", profileCursor);
+      const { data: profileRows, error: profileError } = await query;
       if (profileError) throw profileError;
       if (!profileRows || profileRows.length === 0) break;
       for (const row of profileRows) {
@@ -208,6 +282,7 @@ Deno.serve(async (req) => {
           friendCodeMap.set(String(row.user_id), String(row.friend_code));
         }
       }
+      profileCursor = String(profileRows[profileRows.length - 1].user_id);
       if (profileRows.length < 1000) break;
     }
 
@@ -241,11 +316,14 @@ Deno.serve(async (req) => {
       const duration = intervals.reduce((sum, interval) => sum + interval.end - interval.start, 0);
       if (duration <= 0) continue;
       const offset = Number(row.tz_offset_min ?? 0);
+      const endedAt = Number(row.ended_at_utc ?? row.started_at_utc ?? 0);
       const aggregate = byUser.get(uid) ?? { total: 0, count: 0, last: 0, offset, daily: new Map<string, number>() };
       aggregate.total += duration;
       aggregate.count++;
-      aggregate.last = Math.max(aggregate.last, Number(row.ended_at_utc ?? row.started_at_utc ?? 0));
-      aggregate.offset = offset;
+      if (endedAt >= aggregate.last) {
+        aggregate.last = endedAt;
+        aggregate.offset = offset;
+      }
       for (const interval of intervals) {
         addIntervalByLocalDay(aggregate.daily, interval, offset);
         addIntervalByLocalDay(globalDaily, interval, 0);
@@ -268,6 +346,11 @@ Deno.serve(async (req) => {
       const s = streaks(a.daily, today);
       const metadata = u.user_metadata ?? {};
       const country = signupCountries.get(u.id);
+      const nameFallback = (typeof u.email === "string" ? u.email.split("@")[0].trim() : "") || "PageClock client";
+      const rawName = [metadata.full_name, metadata.name, metadata.display_name]
+        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .find(Boolean);
+      const name = rawName || nameFallback;
       return {
         id: u.id,
         friendCode: friendCodeMap.get(u.id) ?? null,
@@ -275,11 +358,11 @@ Deno.serve(async (req) => {
         signupCountryName: country?.country_name ?? null,
         signupCountryDetectedAt: country?.detected_at ?? null,
         email: u.email ?? "",
-        name: metadata.full_name ?? metadata.name ?? metadata.display_name ?? (u.email ?? "PageClock client").split("@")[0],
+        name,
         avatarUrl: metadata.avatar_url ?? metadata.picture ?? null,
         createdAt: u.created_at,
         lastSignInAt: u.last_sign_in_at,
-        lastActiveAt: a.last ? new Date(a.last).toISOString() : null,
+        lastActiveAt: a.last > 0 ? new Date(a.last).toISOString() : null,
         totalFocusMs: a.total,
         weekFocusMs: week,
         todayFocusMs: a.daily.get(today) ?? 0,
@@ -287,6 +370,8 @@ Deno.serve(async (req) => {
         currentStreak: s.currentStreak,
         bestStreak: s.bestStreak,
         isActiveToday: (a.daily.get(today) ?? 0) > 0,
+        isBlocked: blockedIds.has(u.id),
+        isAdmin: adminIds.has(u.id),
         dailyFocusMs: Object.fromEntries(a.daily),
       };
     });

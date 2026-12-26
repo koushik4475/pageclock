@@ -5,23 +5,62 @@
 // Required Supabase secrets:
 //   SUPABASE_URL
 //   SUPABASE_SERVICE_ROLE_KEY
+// Required for call creation / joining (start, join):
 //   LIVEKIT_URL
 //   LIVEKIT_API_KEY
 //   LIVEKIT_API_SECRET
 // Optional (for waking backgrounded/locked/killed Android phones):
 //   FCM_SERVICE_ACCOUNT_JSON
-//   CALL_SIGNING_SECRET  (falls back to HMAC derived from LIVEKIT_API_SECRET)
+//   CALL_SIGNING_SECRET  (falls back to LIVEKIT_API_SECRET with a one-time warning)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const INVITE_TTL_MS = 35_000;
 const JOIN_JWT_TTL_SECONDS = 90;
+const SIGNAL_MAX_AGE_MS = 180_000; // 180s past expiresAt for ringing/busy
+const END_MAX_AGE_MS = 60 * 60 * 1000; // 1h past expiresAt so active calls can still hang up cleanly
+const DISPLAY_NAME_MAX_LEN = 120;
+const AVATAR_URL_MAX_LEN = 512;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+let warnedFallbackSigningSecret = false;
+
+// Lightweight per-isolate sliding-window rate limiter for start / retry_ring.
+const RATE_WINDOW_MS = 60_000;
+const RATE_LIMITS: Record<string, number> = {
+  start: 10,
+  retry_ring: 20,
+};
+const rateBuckets = new Map<string, number[]>();
+
+function checkRateLimit(userId: string, action: string): boolean {
+  const maxRequests = RATE_LIMITS[action];
+  if (!maxRequests) return true;
+  const now = Date.now();
+  const key = `${userId}:${action}`;
+  const cutoff = now - RATE_WINDOW_MS;
+  const timestamps = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (timestamps.length >= maxRequests) {
+    rateBuckets.set(key, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  rateBuckets.set(key, timestamps);
+  if (rateBuckets.size > 1000) {
+    for (const [k, list] of rateBuckets) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) rateBuckets.delete(k);
+      else rateBuckets.set(k, fresh);
+    }
+  }
+  return true;
+}
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -52,7 +91,85 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function signInviteRoom(opts: {
+function shortUid(uid: string): string {
+  return uid.replace(/-/g, "").slice(0, 8).toLowerCase();
+}
+
+function sanitizeDisplayName(raw: unknown, fallback: string): string {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .trim()
+    .slice(0, DISPLAY_NAME_MAX_LEN);
+  return cleaned || fallback.slice(0, DISPLAY_NAME_MAX_LEN);
+}
+
+function sanitizeAvatarUrl(raw: unknown): string {
+  const value = String(raw ?? "").trim();
+  if (!value || value.length > AVATAR_URL_MAX_LEN) return "";
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:") return "";
+    return value;
+  } catch {
+    return "";
+  }
+}
+
+function sanitizeReason(raw: unknown, fallback = "ended"): string {
+  const cleaned = String(raw ?? "").trim().toLowerCase();
+  if (!cleaned || cleaned.length > 32 || !/^[a-z0-9_-]+$/.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
+}
+
+function isStaleFcmTokenError(status: number, text: string): boolean {
+  if (status === 404 || status === 410) return true;
+  const upper = text.toUpperCase();
+  if (upper.includes("UNREGISTERED") || upper.includes("NOT_FOUND")) return true;
+  if (status === 400) {
+    const lower = text.toLowerCase();
+    return (
+      lower.includes("not a valid fcm registration token") ||
+      lower.includes("registration token is not a valid") ||
+      lower.includes("invalid registration token") ||
+      lower.includes("mismatched_credential") ||
+      lower.includes("senderid mismatch")
+    );
+  }
+  return false;
+}
+
+async function hmacShortSig(secret: string, msg: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg)),
+  );
+  return hexEncode(sig).slice(0, 24);
+}
+
+// v2 rooms bind caller -> callee direction explicitly while preserving callId for CallKit matching.
+async function signInviteRoomV2(opts: {
+  secret: string;
+  callId: string;
+  callerId: string;
+  calleeId: string;
+  expiresAt: number;
+}): Promise<string> {
+  const caller8 = shortUid(opts.callerId);
+  const callee8 = shortUid(opts.calleeId);
+  const msg = `v2:${opts.callId}:${opts.callerId}:${opts.calleeId}:${opts.expiresAt}`;
+  const shortSig = await hmacShortSig(opts.secret, msg);
+  return `pc2-${opts.callId}-${opts.expiresAt}-${caller8}-${callee8}-${shortSig}`;
+}
+
+async function signInviteRoomLegacy(opts: {
   secret: string;
   callId: string;
   uidA: string;
@@ -63,17 +180,7 @@ async function signInviteRoom(opts: {
     ? [opts.uidA, opts.uidB]
     : [opts.uidB, opts.uidA];
   const msg = `${opts.callId}:${sortedA}:${sortedB}:${opts.expiresAt}`;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(opts.secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg)),
-  );
-  const shortSig = hexEncode(sig).slice(0, 24);
+  const shortSig = await hmacShortSig(opts.secret, msg);
   return `pc-${opts.callId}-${opts.expiresAt}-${shortSig}`;
 }
 
@@ -83,13 +190,54 @@ async function verifyInviteRoom(opts: {
   uidA: string;
   uidB: string;
   checkExpiry: boolean;
-}): Promise<{ ok: boolean; callId?: string; expiresAt?: number; expired?: boolean }> {
-  const match = /^pc-([0-9a-f-]{36})-(\d{13})-([0-9a-f]{24})$/.exec(opts.roomName);
-  if (!match) return { ok: false };
-  const [, callId, expiresRaw, givenSig] = match;
+  maxAgeMs?: number;
+  requiredCallerId?: string;
+}): Promise<{ ok: boolean; callId?: string; expiresAt?: number; expired?: boolean; version?: 1 | 2 }> {
+  // v2 format: pc2-<callId>-<expiresAt>-<caller8>-<callee8>-<sig24>
+  const matchV2 = /^pc2-([0-9a-f-]{36})-(\d{13})-([0-9a-f]{8})-([0-9a-f]{8})-([0-9a-f]{24})$/.exec(
+    opts.roomName,
+  );
+  if (matchV2) {
+    const [, callId, expiresRaw, caller8, callee8, givenSig] = matchV2;
+    const expiresAt = Number(expiresRaw);
+    if (!Number.isFinite(expiresAt)) return { ok: false };
+
+    const candidates: Array<[string, string]> = opts.requiredCallerId
+      ? [[opts.requiredCallerId, opts.requiredCallerId === opts.uidA ? opts.uidB : opts.uidA]]
+      : [[opts.uidA, opts.uidB], [opts.uidB, opts.uidA]];
+
+    let matched = false;
+    for (const [callerId, calleeId] of candidates) {
+      if (shortUid(callerId) !== caller8 || shortUid(calleeId) !== callee8) continue;
+      const expectedRoom = await signInviteRoomV2({
+        secret: opts.secret,
+        callId,
+        callerId,
+        calleeId,
+        expiresAt,
+      });
+      const expectedSig = expectedRoom.split("-").pop() ?? "";
+      if (constantTimeEqual(givenSig, expectedSig)) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return { ok: false };
+
+    const graceMs = opts.checkExpiry ? 5_000 : opts.maxAgeMs;
+    if (graceMs !== undefined && Date.now() > expiresAt + graceMs) {
+      return { ok: false, callId, expiresAt, expired: true, version: 2 };
+    }
+    return { ok: true, callId, expiresAt, version: 2 };
+  }
+
+  // Legacy v1 format: pc-<callId>-<expiresAt>-<sig24> (backward compat with v1.0.2+518 clients)
+  const matchLegacy = /^pc-([0-9a-f-]{36})-(\d{13})-([0-9a-f]{24})$/.exec(opts.roomName);
+  if (!matchLegacy) return { ok: false };
+  const [, callId, expiresRaw, givenSig] = matchLegacy;
   const expiresAt = Number(expiresRaw);
   if (!Number.isFinite(expiresAt)) return { ok: false };
-  const expected = await signInviteRoom({
+  const expected = await signInviteRoomLegacy({
     secret: opts.secret,
     callId,
     uidA: opts.uidA,
@@ -98,10 +246,12 @@ async function verifyInviteRoom(opts: {
   });
   const expectedSig = expected.split("-").pop() ?? "";
   if (!constantTimeEqual(givenSig, expectedSig)) return { ok: false };
-  if (opts.checkExpiry && Date.now() > expiresAt + 5_000) {
-    return { ok: false, callId, expiresAt, expired: true };
+
+  const graceMs = opts.checkExpiry ? 5_000 : opts.maxAgeMs;
+  if (graceMs !== undefined && Date.now() > expiresAt + graceMs) {
+    return { ok: false, callId, expiresAt, expired: true, version: 1 };
   }
-  return { ok: true, callId, expiresAt };
+  return { ok: true, callId, expiresAt, version: 1 };
 }
 
 async function mintLiveKitToken(opts: {
@@ -175,6 +325,7 @@ async function getGoogleAccessToken(sa: {
   );
   const unsigned = `${header}.${payload}`;
   const pemBody = sa.private_key
+    .replace(/\\n/g, "\n")
     .replace(/-----BEGIN PRIVATE KEY-----/, "")
     .replace(/-----END PRIVATE KEY-----/, "")
     .replace(/\s+/g, "");
@@ -276,6 +427,7 @@ async function sendDataOnlyCallPush(
       .from("user_push_tokens")
       .select("token")
       .eq("user_id", recipientId)
+      .order("updated_at", { ascending: false })
       .limit(20);
     if (tokenErr) {
       console.error(`user_push_tokens query failed for ${recipientId}:`, tokenErr);
@@ -313,12 +465,10 @@ async function sendDataOnlyCallPush(
           console.error(
             `FCM send failed (type=${data.type}, uid=${recipientId}): HTTP ${res.status} ${text.slice(0, 300)}`,
           );
-          const shouldDelete =
-            res.status === 404 ||
-            res.status === 410 ||
-            (res.status === 400 &&
-              (text.includes("INVALID_ARGUMENT") || text.includes("UNREGISTERED")));
-          if (shouldDelete) {
+          if (res.status === 401) {
+            cachedOAuth = null;
+          }
+          if (isStaleFcmTokenError(res.status, text)) {
             await admin
               .from("user_push_tokens")
               .delete()
@@ -359,12 +509,31 @@ async function areAcceptedFriends(
   return link?.status === "accepted";
 }
 
+function getSigningSecret(apiSecret: string | undefined): string | null {
+  const dedicated = Deno.env.get("CALL_SIGNING_SECRET")?.trim();
+  if (dedicated) return dedicated;
+  if (apiSecret) {
+    if (!warnedFallbackSigningSecret) {
+      warnedFallbackSigningSecret = true;
+      console.warn(
+        "CALL_SIGNING_SECRET is not set; falling back to LIVEKIT_API_SECRET for call invite signing.",
+      );
+    }
+    return apiSecret;
+  }
+  return null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method Not Allowed" }, 405);
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim();
+  if (!supabaseUrl || !serviceKey) {
+    return json({ error: "Server configuration error" }, 500);
+  }
+
   const authHeader = req.headers.get("Authorization") ?? "";
   if (!authHeader.startsWith("Bearer ")) {
     return json({ error: "Missing authorization token" }, 401);
@@ -375,33 +544,49 @@ Deno.serve(async (req) => {
   });
 
   const jwt = authHeader.slice(7).trim();
+  if (!jwt) {
+    return json({ error: "Missing authorization token" }, 401);
+  }
   const { data: userData, error: userErr } = await admin.auth.getUser(jwt);
   if (userErr || !userData?.user) {
     return json({ error: "Invalid session" }, 401);
   }
   const user = userData.user;
 
-  const livekitUrl = Deno.env.get("LIVEKIT_URL")?.trim();
-  const apiKey = Deno.env.get("LIVEKIT_API_KEY")?.trim();
-  const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")?.trim();
-  if (!livekitUrl || !apiKey || !apiSecret) {
-    return json(
-      {
-        error:
-          "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets.",
-      },
-      503,
-    );
-  }
-  const signingSecret = Deno.env.get("CALL_SIGNING_SECRET")?.trim() || apiSecret;
-
   const body = await req.json().catch(() => ({}));
   const action = String(body?.action ?? "");
 
+  const livekitUrl = Deno.env.get("LIVEKIT_URL")?.trim();
+  const apiKey = Deno.env.get("LIVEKIT_API_KEY")?.trim();
+  const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")?.trim();
+  const signingSecret = getSigningSecret(apiSecret);
+
+  if (action === "start" || action === "join") {
+    if (!livekitUrl || !apiKey || !apiSecret) {
+      return json(
+        {
+          error:
+            "Calling is not configured yet. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Supabase secrets.",
+        },
+        503,
+      );
+    }
+  } else if (action === "retry_ring" || action === "ringing" || action === "busy" || action === "end") {
+    if (!signingSecret) {
+      return json(
+        { error: "Calling is not configured yet. Add CALL_SIGNING_SECRET in Supabase secrets." },
+        503,
+      );
+    }
+  }
+
   try {
     if (action === "start") {
+      if (!checkRateLimit(user.id, "start")) {
+        return json({ error: "Too many call requests. Please wait a moment." }, 429);
+      }
       const calleeId = String(body?.calleeId ?? "").trim();
-      if (!calleeId || calleeId === user.id) {
+      if (!calleeId || !UUID_RE.test(calleeId) || calleeId === user.id) {
         return json({ error: "Invalid calleeId" }, 400);
       }
       if (!(await areAcceptedFriends(admin, user.id, calleeId))) {
@@ -413,24 +598,25 @@ Deno.serve(async (req) => {
         .select("display_name, avatar_url")
         .eq("user_id", user.id)
         .maybeSingle();
-      const displayName = String(
-        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      const displayName = sanitizeDisplayName(
+        profile?.display_name ?? user.email?.split("@")[0],
+        "PageClock user",
       );
-      const avatarUrl = String(profile?.avatar_url ?? "");
+      const avatarUrl = sanitizeAvatarUrl(profile?.avatar_url);
 
       const callId = crypto.randomUUID();
       const expiresAt = Date.now() + INVITE_TTL_MS;
-      const roomName = await signInviteRoom({
-        secret: signingSecret,
+      const roomName = await signInviteRoomV2({
+        secret: signingSecret!,
         callId,
-        uidA: user.id,
-        uidB: calleeId,
+        callerId: user.id,
+        calleeId,
         expiresAt,
       });
 
       const token = await mintLiveKitToken({
-        apiKey,
-        apiSecret,
+        apiKey: apiKey!,
+        apiSecret: apiSecret!,
         identity: user.id,
         name: displayName,
         roomName,
@@ -468,7 +654,7 @@ Deno.serve(async (req) => {
         callId,
         roomName,
         expiresAt,
-        url: livekitUrl,
+        url: livekitUrl!,
         token,
         broadcastOk,
         fcmTokens: pushResult.tokens,
@@ -478,20 +664,24 @@ Deno.serve(async (req) => {
     }
 
     if (action === "retry_ring") {
+      if (!checkRateLimit(user.id, "retry_ring")) {
+        return json({ error: "Too many retry requests. Please wait a moment." }, 429);
+      }
       const peerId = String(body?.peerId ?? "").trim();
       const roomName = String(body?.roomName ?? "").trim();
-      if (!peerId || !roomName || peerId === user.id) {
+      if (!peerId || !UUID_RE.test(peerId) || !roomName || peerId === user.id) {
         return json({ error: "Invalid retry_ring request" }, 400);
       }
       if (!(await areAcceptedFriends(admin, user.id, peerId))) {
         return json({ error: "Forbidden" }, 403);
       }
       const verified = await verifyInviteRoom({
-        secret: signingSecret,
+        secret: signingSecret!,
         roomName,
         uidA: user.id,
         uidB: peerId,
         checkExpiry: true,
+        requiredCallerId: user.id,
       });
       if (!verified.ok) {
         return json(
@@ -505,10 +695,11 @@ Deno.serve(async (req) => {
         .select("display_name, avatar_url")
         .eq("user_id", user.id)
         .maybeSingle();
-      const displayName = String(
-        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      const displayName = sanitizeDisplayName(
+        profile?.display_name ?? user.email?.split("@")[0],
+        "PageClock user",
       );
-      const avatarUrl = String(profile?.avatar_url ?? "");
+      const avatarUrl = sanitizeAvatarUrl(profile?.avatar_url);
 
       const broadcastOk = await relayPrivateBroadcast({
         supabaseUrl,
@@ -530,7 +721,7 @@ Deno.serve(async (req) => {
     if (action === "join") {
       const roomName = String(body?.roomName ?? "").trim();
       const peerId = String(body?.peerId ?? "").trim();
-      if (!roomName || !peerId || peerId === user.id) {
+      if (!roomName || !peerId || !UUID_RE.test(peerId) || peerId === user.id) {
         return json({ error: "Invalid call invite." }, 400);
       }
       if (!(await areAcceptedFriends(admin, user.id, peerId))) {
@@ -538,7 +729,7 @@ Deno.serve(async (req) => {
       }
 
       const verified = await verifyInviteRoom({
-        secret: signingSecret,
+        secret: signingSecret!,
         roomName,
         uidA: user.id,
         uidB: peerId,
@@ -556,13 +747,14 @@ Deno.serve(async (req) => {
         .select("display_name")
         .eq("user_id", user.id)
         .maybeSingle();
-      const displayName = String(
-        profile?.display_name ?? user.email?.split("@")[0] ?? "PageClock user",
+      const displayName = sanitizeDisplayName(
+        profile?.display_name ?? user.email?.split("@")[0],
+        "PageClock user",
       );
 
       const token = await mintLiveKitToken({
-        apiKey,
-        apiSecret,
+        apiKey: apiKey!,
+        apiSecret: apiSecret!,
         identity: user.id,
         name: displayName,
         roomName,
@@ -600,7 +792,7 @@ Deno.serve(async (req) => {
         callId: verified.callId,
         roomName,
         expiresAt: verified.expiresAt,
-        url: livekitUrl,
+        url: livekitUrl!,
         token,
       });
     }
@@ -608,22 +800,26 @@ Deno.serve(async (req) => {
     if (action === "ringing" || action === "busy" || action === "end") {
       const peerId = String(body?.peerId ?? "").trim();
       const roomName = String(body?.roomName ?? "").trim();
-      const reason = String(body?.reason ?? "ended").trim();
-      if (!peerId || !roomName || peerId === user.id) {
+      const reason = sanitizeReason(body?.reason, "ended");
+      if (!peerId || !UUID_RE.test(peerId) || !roomName || peerId === user.id) {
         return json({ error: "Invalid request" }, 400);
       }
       if (!(await areAcceptedFriends(admin, user.id, peerId))) {
         return json({ error: "Forbidden" }, 403);
       }
       const verified = await verifyInviteRoom({
-        secret: signingSecret,
+        secret: signingSecret!,
         roomName,
         uidA: user.id,
         uidB: peerId,
         checkExpiry: false,
+        maxAgeMs: action === "end" ? END_MAX_AGE_MS : SIGNAL_MAX_AGE_MS,
       });
       if (!verified.ok) {
-        return json({ error: "Invalid call invite." }, 403);
+        return json(
+          { error: verified.expired ? "This call has expired." : "Invalid call invite." },
+          verified.expired ? 410 : 403,
+        );
       }
 
       if (action === "ringing") {

@@ -12,7 +12,7 @@ void main() {
     )));
     tester.view.physicalSize = const Size(1280, 800);
     await tester.pumpWidget(workspace());
-    expect(find.text('Select a friend to open a conversation'), findsOneWidget);
+    expect(find.text('Select a friend to start chatting'), findsOneWidget);
     await tester.pumpWidget(workspace(conversation: const Text('Chat')));
     expect(find.text('Contacts'), findsOneWidget);
     expect(find.text('Chat'), findsOneWidget);

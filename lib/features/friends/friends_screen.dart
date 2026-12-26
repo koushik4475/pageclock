@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../calls/audio_call_screen.dart';
 import '../calls/call_service.dart';
@@ -9,14 +10,26 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Friends are opt-in. Users can search by exact Client ID or (when enabled) display name.
-class FriendsScreen extends StatefulWidget {
-  const FriendsScreen({super.key});
-  @override
-  State<FriendsScreen> createState() => _FriendsScreenState();
+const Duration _kOnlineThreshold = Duration(seconds: 150);
+
+String _safeAvatarInitials(String name) {
+  final parts =
+      name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+  if (parts.isEmpty) return '?';
+  String firstGraphemeUnit(String s) =>
+      String.fromCharCode(s.runes.first).toUpperCase();
+  if (parts.length == 1) return firstGraphemeUnit(parts.first);
+  return firstGraphemeUnit(parts.first) + firstGraphemeUnit(parts.last);
 }
 
-class _FriendsScreenState extends State<FriendsScreen> {
+/// Friends are opt-in. Users can search by exact Client ID or (when enabled) display name.
+class FriendsScreen extends ConsumerStatefulWidget {
+  const FriendsScreen({super.key});
+  @override
+  ConsumerState<FriendsScreen> createState() => _FriendsScreenState();
+}
+
+class _FriendsScreenState extends ConsumerState<FriendsScreen> {
   final client = Supabase.instance.client;
   final search = TextEditingController();
   Map<String, dynamic>? self;
@@ -30,10 +43,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
   bool requestsFromRpc = false;
   Map<String, Map<String, dynamic>> profiles = {};
   bool busy = true;
+  bool _refreshing = false;
+  bool _reloadQueued = false;
   bool showOnline = true;
   bool discoverableByName = true;
   bool _savingShowOnline = false;
   bool _savingDiscoverable = false;
+  int _showOnlineSeq = 0;
+  int _discoverableSeq = 0;
   final Set<String> _pendingActionIds = {};
   final Set<String> hiddenPresence = {};
   String? error;
@@ -54,30 +71,66 @@ class _FriendsScreenState extends State<FriendsScreen> {
     heartbeat = Timer.periodic(const Duration(seconds: 45), (_) => _load());
   }
 
-  Future<void> _pulse() async {
+  FriendUnreadNotifier? _unreadNotifier() {
+    if (!mounted) return null;
+    try {
+      return ref.read(friendUnreadProvider.notifier);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pulse({bool rethrowOnError = false}) async {
     if (client.auth.currentUser == null) return;
-    try { await client.rpc('friend_heartbeat',params:{'visible':showOnline}); } catch (_) { /* offline */ }
+    try {
+      await client.rpc('friend_heartbeat', params: {'visible': showOnline});
+    } catch (_) {
+      if (rethrowOnError) rethrow;
+      /* offline */
+    }
   }
 
   Future<void> _setShowOnline(bool value) async {
+    final prev = showOnline;
+    final seq = ++_showOnlineSeq;
     setState(() {
       showOnline = value;
       _savingShowOnline = true;
     });
     try {
-      await _pulse();
+      await _pulse(rethrowOnError: true);
+    } catch (_) {
+      if (!mounted || seq != _showOnlineSeq) return;
+      setState(() => showOnline = prev);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update activity status')),
+      );
     } finally {
-      _savingShowOnline = false;
+      if (seq == _showOnlineSeq) {
+        _savingShowOnline = false;
+      }
     }
   }
 
   Future<void> _load() async {
     if (client.auth.currentUser == null) {
-      if (mounted) setState(() { busy = false; error = 'Sign in to use Friends.'; });
+      if (mounted) {
+        setState(() {
+          busy = false;
+          _refreshing = false;
+          error = 'Sign in to use Friends.';
+        });
+      }
       return;
     }
-    if (loading) return;
+    if (loading) {
+      _reloadQueued = true;
+      return;
+    }
     loading = true;
+    if (mounted && !busy) {
+      setState(() => _refreshing = true);
+    }
     try {
       final me = Map<String, dynamic>.from(await client.rpc('friend_self') as Map);
       if (!_savingShowOnline) showOnline = me['show_online'] == true;
@@ -139,7 +192,16 @@ class _FriendsScreenState extends State<FriendsScreen> {
       if (mounted) setState(() { self = me; links = relations; requestRows = loadedRequests; requestsFromRpc = gotRequestsFromRpc; profiles = people; if (!otherIds.contains(activeFriend)) activeFriend = null; busy = false; error = null; });
     } catch (e) {
       if (mounted) setState(() { busy = false; error = 'Friends could not load. Check your connection and retry.'; });
-    } finally { loading = false; }
+    } finally {
+      loading = false;
+      if (mounted && _refreshing) {
+        setState(() => _refreshing = false);
+      }
+      if (_reloadQueued && mounted) {
+        _reloadQueued = false;
+        _load();
+      }
+    }
   }
 
   void _onSearchChanged(String value) {
@@ -261,9 +323,28 @@ class _FriendsScreenState extends State<FriendsScreen> {
         const SnackBar(content: Text('Friend request sent.')),
       );
       await _load();
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        setState(() => searchError = 'Could not send request. It may already exist.');
+        final raw =
+            (e is PostgrestException ? e.message : e.toString()).toLowerCase();
+        String msg;
+        if (raw.contains('self') || raw.contains('yourself')) {
+          msg = 'You cannot send a friend request to yourself.';
+        } else if (raw.contains('block')) {
+          msg = 'Unable to send a request to this reader.';
+        } else if (raw.contains('declin')) {
+          msg = 'This friend request was previously declined.';
+        } else if (raw.contains('already') ||
+            raw.contains('duplicate') ||
+            raw.contains('unique')) {
+          msg = 'A friend request or connection already exists.';
+        } else if (raw.contains('not found') || raw.contains('no user')) {
+          msg = 'No account found with that Client ID.';
+        } else {
+          msg =
+              'Could not send friend request. Check your connection and try again.';
+        }
+        setState(() => searchError = msg);
       }
     } finally {
       _pendingActionIds.remove(key);
@@ -273,6 +354,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
   Future<void> _setDiscoverableByName(bool value) async {
     final prev = discoverableByName;
+    final seq = ++_discoverableSeq;
     setState(() {
       discoverableByName = value;
       _savingDiscoverable = true;
@@ -280,13 +362,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
     try {
       await client.rpc('friend_discoverability_update', params: {'discoverable': value});
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || seq != _discoverableSeq) return;
       setState(() => discoverableByName = prev);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not update discoverability setting')),
       );
     } finally {
-      _savingDiscoverable = false;
+      if (seq == _discoverableSeq) {
+        _savingDiscoverable = false;
+      }
     }
   }
 
@@ -296,6 +380,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     if (mounted) setState(() {});
     try {
       await client.rpc('friend_respond', params: {'other': other, 'accept': accept});
+      _unreadNotifier()?.refreshFromServer();
       await _load();
       return true;
     } catch (_) {
@@ -316,6 +401,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Future<void> _removeFriend(String other) async {
+    final key = 'remove:$other';
+    if (_pendingActionIds.contains(key)) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -336,24 +423,43 @@ class _FriendsScreenState extends State<FriendsScreen> {
       ),
     );
     if (confirmed != true) return;
-    try { await client.rpc('friend_remove',params:{'other':other}); await _load(); }
-    catch (_) { if(mounted)setState(()=>error='Could not remove friend.'); }
+    if (!_pendingActionIds.add(key)) return;
+    if (mounted) setState(() {});
+    try {
+      await client.rpc('friend_remove', params: {'other': other});
+      _unreadNotifier()?.clearFriend(other);
+      _unreadNotifier()?.refreshFromServer();
+      await _load();
+    } catch (_) {
+      if (mounted) setState(() => error = 'Could not remove friend.');
+    } finally {
+      _pendingActionIds.remove(key);
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _setPresenceForFriend(String other, bool visible) async {
+    final key = 'presence:$other';
+    final ownerId = self?['user_id'] as String?;
+    if (ownerId == null || !_pendingActionIds.add(key)) return;
+    if (mounted) setState(() {});
     try {
       if (visible) {
-        await client.from('friend_presence_exclusions').delete().eq('owner_id', self!['user_id']).eq('hidden_from', other);
+        await client.from('friend_presence_exclusions').delete().eq('owner_id', ownerId).eq('hidden_from', other);
       } else {
-        await client.from('friend_presence_exclusions').insert({'owner_id':self!['user_id'],'hidden_from':other});
+        await client.from('friend_presence_exclusions').insert({'owner_id': ownerId, 'hidden_from': other});
       }
       if (mounted) setState(() { if (visible) { hiddenPresence.remove(other); } else { hiddenPresence.add(other); } });
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not update friend visibility')));
+    } finally {
+      _pendingActionIds.remove(key);
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _saveFocus() async {
+    if (!focusLoaded) return;
     try {
       await client.rpc('friend_focus_update', params: {
         'new_label': focusInput.text.trim(),
@@ -373,15 +479,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
     final last = DateTime.tryParse(p['last_seen_at'] as String? ?? '');
     if (last == null) return false;
     final diff = DateTime.now().toUtc().difference(last.toUtc());
-    return !diff.isNegative && diff < const Duration(seconds: 150);
+    return !diff.isNegative && diff < _kOnlineThreshold;
   }
 
-  String _avatarInitials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
-  }
+  String _avatarInitials(String name) => _safeAvatarInitials(name);
 
   Color _initialsBg(String name, bool isDark) {
     const palette = [
@@ -485,21 +586,19 @@ class _FriendsScreenState extends State<FriendsScreen> {
     final hairline = isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.outlineVariant;
     final textPrimary = isDark ? const Color(0xFFE6EDF3) : Theme.of(context).colorScheme.onSurface;
     final muted = isDark ? const Color(0xFF8B949E) : Theme.of(context).colorScheme.onSurfaceVariant;
-    const onlineGreen = Color(0xFF3FB950);
-    const accent = Color(0xFF2F81F7);
+    final onlineGreen =
+        isDark ? const Color(0xFF3FB950) : const Color(0xFF1A7F37);
+    final unreadBadgeColor =
+        isDark ? const Color(0xFFEA580C) : const Color(0xFFC2410C);
+    const acceptGreen = Color(0xFF1A7F37);
+    final accent =
+        isDark ? const Color(0xFF2F81F7) : const Color(0xFF0969DA);
 
     final pendingLinks = requestsFromRpc
         ? requestRows
         : links.where((r) => r['status'] == 'pending').toList();
     final incomingCount = pendingLinks.where((r) => r['requester'] != myId).length;
-    final unreadState = (() {
-      try {
-        return ProviderScope.containerOf(context, listen: false)
-            .read(friendUnreadProvider);
-      } catch (_) {
-        return const FriendUnreadState();
-      }
-    })();
+    final unreadState = ref.watch(friendUnreadProvider);
     final acceptedLinks = links.where((r) => r['status'] == 'accepted').toList()
       ..sort((a, b) {
         final idA = a['user_a'] == myId ? a['user_b'] as String : a['user_a'] as String;
@@ -652,7 +751,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                             color: onlineGreen.withOpacity(.14),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: const Text(
+                          child: Text(
                             'Friends',
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: onlineGreen),
                           ),
@@ -688,13 +787,25 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                   }
                                 },
                           style: FilledButton.styleFrom(
-                            backgroundColor: onlineGreen,
+                            backgroundColor: acceptGreen,
                             foregroundColor: Colors.white,
                             minimumSize: const Size(0, 32),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
                           child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        );
+                      } else if (status == 'declined') {
+                        trailing = Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: isDark ? Colors.white.withOpacity(.06) : Colors.black.withOpacity(.05),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Declined',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: muted),
+                          ),
                         );
                       } else if (status == 'blocked') {
                         trailing = const SizedBox.shrink();
@@ -816,49 +927,51 @@ class _FriendsScreenState extends State<FriendsScreen> {
                               children: [
                                 GestureDetector(
                                   onTap: () => openFriendProfile(context, other),
-                                  child: Stack(
-                                    clipBehavior: Clip.none,
-                                    children: [
-                                      CircleAvatar(
-                                        radius: 19,
-                                        backgroundColor: isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.primaryContainer,
-                                        child: hasAvatar
-                                            ? ClipOval(
-                                                child: Image.network(
-                                                  avatarUrl,
-                                                  width: 38,
-                                                  height: 38,
-                                                  fit: BoxFit.cover,
-                                                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                                                  errorBuilder: (_, __, ___) => Text(
-                                                    _avatarInitials(name),
-                                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
+                                  child: IgnorePointer(
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        CircleAvatar(
+                                          radius: 19,
+                                          backgroundColor: isDark ? const Color(0xFF21262D) : Theme.of(context).colorScheme.primaryContainer,
+                                          child: hasAvatar
+                                              ? ClipOval(
+                                                  child: Image.network(
+                                                    avatarUrl,
+                                                    width: 38,
+                                                    height: 38,
+                                                    fit: BoxFit.cover,
+                                                    webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                                    errorBuilder: (_, __, ___) => Text(
+                                                      _avatarInitials(name),
+                                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
+                                                    ),
                                                   ),
+                                                )
+                                              : Text(
+                                                  _avatarInitials(name),
+                                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
                                                 ),
-                                              )
-                                            : Text(
-                                                _avatarInitials(name),
-                                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: textPrimary),
+                                        ),
+                                        if (online)
+                                          Positioned(
+                                            right: -1,
+                                            bottom: -1,
+                                            child: Container(
+                                              width: 11,
+                                              height: 11,
+                                              decoration: BoxDecoration(
+                                                color: onlineGreen,
+                                                shape: BoxShape.circle,
+                                                border: Border.all(color: surface, width: 2),
                                               ),
-                                      ),
-                                      if (online)
-                                        Positioned(
-                                          right: -1,
-                                          bottom: -1,
-                                          child: Container(
-                                            width: 11,
-                                            height: 11,
-                                            decoration: BoxDecoration(
-                                              color: onlineGreen,
-                                              shape: BoxShape.circle,
-                                              border: Border.all(color: surface, width: 2),
                                             ),
                                           ),
-                                        ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 11),
+                                const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -877,6 +990,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                       const SizedBox(height: 1),
                                       Text(
                                         online ? 'Online now' : 'Offline',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           fontSize: 12,
                                           color: online ? onlineGreen : muted,
@@ -886,54 +1001,61 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                     ],
                                   ),
                                 ),
-                                Consumer(
-                                  builder: (context, ref, _) {
-                                    final count = ref.watch(friendUnreadProvider).unreadFor(other);
-                                    if (count <= 0) return const SizedBox.shrink();
-                                    return Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFFFF7A18),
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Text(
-                                          count > 99 ? '99+' : '$count',
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w800,
-                                            color: Colors.white,
-                                            height: 1.0,
-                                          ),
+                                if (unreadState.unreadFor(other) > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                                      decoration: BoxDecoration(
+                                        color: unreadBadgeColor,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        unreadState.unreadFor(other) > 99
+                                            ? '99+'
+                                            : '${unreadState.unreadFor(other)}',
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                          height: 1.0,
                                         ),
                                       ),
-                                    );
-                                  },
-                                ),
+                                    ),
+                                  ),
                                 IconButton(
                                   tooltip: 'View profile',
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.all(4),
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                                   icon: Icon(Icons.person_outline_rounded, size: 18, color: muted),
                                   onPressed: () => openFriendProfile(context, other),
                                 ),
                                 IconButton(
                                   tooltip: isHidden ? 'Show activity to friend' : 'Hide activity from friend',
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.all(4),
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                                   icon: Icon(
                                     isHidden ? Icons.visibility_off_outlined : Icons.visibility_outlined,
                                     size: 18,
                                     color: muted,
                                   ),
-                                  onPressed: () => _setPresenceForFriend(other, isHidden),
+                                  onPressed: _pendingActionIds.contains('presence:$other')
+                                      ? null
+                                      : () => _setPresenceForFriend(other, isHidden),
                                 ),
                                 IconButton(
                                   tooltip: 'Remove friend',
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.all(4),
+                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                                   icon: Icon(Icons.close_rounded, size: 18, color: muted),
-                                  onPressed: () => _removeFriend(other),
+                                  onPressed: _pendingActionIds.contains('remove:$other')
+                                      ? null
+                                      : () => _removeFriend(other),
                                 ),
                               ],
                             ),
@@ -1013,7 +1135,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         FilledButton(
                           onPressed: busyAction ? null : () => _respond(other, true),
                           style: FilledButton.styleFrom(
-                            backgroundColor: onlineGreen,
+                            backgroundColor: acceptGreen,
                             foregroundColor: Colors.white,
                             minimumSize: const Size(0, 32),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1067,9 +1189,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                     ),
                                     if (timeLabel.isNotEmpty) ...[
                                       const SizedBox(width: 6),
-                                      Text(
-                                        timeLabel,
-                                        style: TextStyle(fontSize: 11, color: muted),
+                                      Flexible(
+                                        child: Text(
+                                          timeLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11, color: muted),
+                                        ),
                                       ),
                                     ],
                                   ],
@@ -1179,7 +1305,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
-                      leading: const Icon(Icons.ring_volume_rounded, size: 20, color: Color(0xFFFF7A18)),
+                      leading: Icon(Icons.ring_volume_rounded, size: 20, color: unreadBadgeColor),
                       title: Text('Full-screen incoming calls', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimary)),
                       subtitle: Text('Allow lock-screen & pop-up call alerts (Android 14+).', style: TextStyle(fontSize: 12, color: muted)),
                       trailing: const Icon(Icons.chevron_right_rounded, size: 20),
@@ -1255,7 +1381,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: _saveFocus,
+                    onPressed: focusLoaded ? _saveFocus : null,
                     style: FilledButton.styleFrom(
                       backgroundColor: accent,
                       foregroundColor: Colors.white,
@@ -1303,11 +1429,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
               ),
             ),
           IconButton(
-            onPressed: () {
-              setState(() => busy = true);
-              _load();
-            },
-            icon: Icon(Icons.refresh_rounded, size: 20, color: muted),
+            onPressed: _refreshing ? null : _load,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(Icons.refresh_rounded, size: 20, color: muted),
             tooltip: 'Refresh',
           ),
         ],
@@ -1409,18 +1538,13 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     final seen = DateTime.tryParse(row['last_seen_at'] as String? ?? '');
     if (seen == null) return 'Last seen unavailable';
     final age = DateTime.now().toUtc().difference(seen.toUtc());
-    if (!age.isNegative && age < const Duration(seconds: 100)) return 'Online';
+    if (!age.isNegative && age < _kOnlineThreshold) return 'Online';
     // Never reveal a precise timestamp unless the user opted into presence.
     final local = TimeOfDay.fromDateTime(seen.toLocal()).format(context);
     return 'Last seen ${MaterialLocalizations.of(context).formatMediumDate(seen.toLocal())} at $local';
   }
 
-  String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
-  }
+  String _initials(String name) => _safeAvatarInitials(name);
 
   @override
   Widget build(BuildContext context) {
@@ -1430,7 +1554,8 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
     final cardBorder = isDark ? const Color(0xFF37464F) : theme.colorScheme.outline;
     final muted = isDark ? const Color(0xFF9FB2BC) : theme.colorScheme.onSurfaceVariant;
     final textPrimary = isDark ? Colors.white : theme.colorScheme.onSurface;
-    const accentBlue = Color(0xFF49C0F8);
+    final accentBlue = isDark ? const Color(0xFF49C0F8) : const Color(0xFF0B69A3);
+    final onlineGreen = isDark ? const Color(0xFF58CC02) : const Color(0xFF2B7A0B);
     const heroBlue = Color(0xFF1C75BC);
 
     return Scaffold(
@@ -1653,7 +1778,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                               Icon(
                                 isOnline ? Icons.circle : Icons.schedule_rounded,
                                 size: 12,
-                                color: isOnline ? const Color(0xFF58CC02) : muted,
+                                color: isOnline ? onlineGreen : muted,
                               ),
                               const SizedBox(width: 6),
                               Expanded(
@@ -1661,7 +1786,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                   activity,
                                   style: TextStyle(
                                     fontSize: 14,
-                                    color: isOnline ? const Color(0xFF58CC02) : muted,
+                                    color: isOnline ? onlineGreen : muted,
                                     fontWeight: isOnline ? FontWeight.w700 : FontWeight.w500,
                                   ),
                                 ),
@@ -1673,7 +1798,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                             children: [
                               Text(
                                 '$sessionsCount Sessions',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w800,
                                   color: accentBlue,
@@ -1708,8 +1833,8 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                       ),
                                     ),
                                   ),
-                                  icon: const Icon(Icons.chat_bubble_outline_rounded, color: accentBlue),
-                                  label: const Text(
+                                  icon: Icon(Icons.chat_bubble_outline_rounded, color: accentBlue),
+                                  label: Text(
                                     'MESSAGE',
                                     style: TextStyle(
                                       fontWeight: FontWeight.w900,
@@ -1744,7 +1869,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                     borderRadius: BorderRadius.circular(14),
                                   ),
                                 ),
-                                child: const Icon(Icons.ios_share_rounded, color: accentBlue),
+                                child: Icon(Icons.ios_share_rounded, color: accentBlue),
                               ),
                             ],
                           ),
@@ -1804,7 +1929,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                               Expanded(
                                 child: _FriendStatTile(
                                   icon: Icons.diamond_rounded,
-                                  iconColor: const Color(0xFF49C0F8),
+                                  iconColor: accentBlue,
                                   value: '$bestStreak',
                                   label: 'Best streak',
                                   badge: bestStreak > 0 ? 'RECORD' : null,
@@ -1861,7 +1986,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                   current: dayStreak,
                                   target: nextTier(dayStreak, const [3, 7, 14, 30, 60, 100, 180]),
                                   level: tierLevel(dayStreak, const [3, 7, 14, 30, 60, 100, 180]),
-                                  color: const Color(0xFF2B70C9),
+                                  color: isDark ? const Color(0xFF2B70C9) : const Color(0xFF1D56A8),
                                   icon: Icons.emoji_events_rounded,
                                   iconColor: const Color(0xFFFFC800),
                                   textColor: textPrimary,
@@ -1875,9 +2000,9 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                   current: totalHours,
                                   target: nextTier(totalHours, const [1, 5, 10, 25, 50, 100, 250]),
                                   level: tierLevel(totalHours, const [1, 5, 10, 25, 50, 100, 250]),
-                                  color: const Color(0xFFCE82FF),
+                                  color: isDark ? const Color(0xFFCE82FF) : const Color(0xFF7E3AF2),
                                   icon: Icons.schedule_rounded,
-                                  iconColor: Colors.white,
+                                  iconColor: isDark ? const Color(0xFF131F24) : Colors.white,
                                   textColor: textPrimary,
                                   mutedColor: muted,
                                   trackColor: cardBorder,
@@ -1889,7 +2014,7 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                                   current: sessionsCount,
                                   target: nextTier(sessionsCount, const [5, 10, 25, 50, 100, 250, 500]),
                                   level: tierLevel(sessionsCount, const [5, 10, 25, 50, 100, 250, 500]),
-                                  color: const Color(0xFFFF4B4B),
+                                  color: isDark ? const Color(0xFFFF4B4B) : const Color(0xFFC62828),
                                   icon: Icons.local_fire_department_rounded,
                                   iconColor: const Color(0xFFFFC800),
                                   textColor: textPrimary,
@@ -2030,13 +2155,16 @@ class _FriendAchievementRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final onBadge = ThemeData.estimateBrightnessForColor(color) == Brightness.light
+        ? const Color(0xFF131F24)
+        : Colors.white;
     return Padding(
       padding: const EdgeInsets.all(14),
       child: Row(
         children: [
           Container(
-            width: 68,
-            height: 82,
+            constraints: const BoxConstraints(minWidth: 68, minHeight: 82),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
             decoration: BoxDecoration(
               color: color,
               borderRadius: BorderRadius.circular(14),
@@ -2049,17 +2177,22 @@ class _FriendAchievementRow extends StatelessWidget {
               ],
             ),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(icon, color: iconColor, size: 32),
                 const SizedBox(height: 6),
-                Text(
-                  'LEVEL $level',
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                    color: Color(0xFF131F24),
-                    letterSpacing: 0.4,
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'LEVEL $level',
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      color: onBadge,
+                      letterSpacing: 0.4,
+                    ),
                   ),
                 ),
               ],
@@ -2121,27 +2254,90 @@ class FriendChatScreen extends StatefulWidget {
   final bool isOnline;
   @override State<FriendChatScreen> createState()=>_FriendChatScreenState();
 }
-class _FriendChatScreenState extends State<FriendChatScreen> {
+class _FriendChatScreenState extends State<FriendChatScreen>
+    with WidgetsBindingObserver {
   final input=TextEditingController();
   bool sending=false;
   bool _initialLoading = true;
+  bool _isResumed = true;
   String? _loadError;
   String? pendingBody, pendingId;
+  FriendUnreadNotifier? _unreadNotifier;
+  final Set<String> _seenPeerMsgIds = {};
   List<Map<String, dynamic>> _cachedMessages = [];
   Stream<List<Map<String,dynamic>>>? messagesStream;
   @override void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null) {
+      _isResumed = lifecycle == AppLifecycleState.resumed;
+    }
+    WidgetsBinding.instance.addObserver(this);
     connect();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      try {
-        final notifier = ProviderScope.containerOf(context, listen: false)
-            .read(friendUnreadProvider.notifier);
-        notifier.setActiveFriend(widget.friendId);
-        notifier.markRead(widget.friendId);
-      } catch (_) {}
+      if (!mounted || !_isResumed) return;
+      _cacheUnreadNotifier();
+      final notifier = _unreadNotifier;
+      notifier?.setActiveFriend(widget.friendId);
+      notifier?.markRead(widget.friendId);
     });
   }
+
+  void _cacheUnreadNotifier() {
+    try {
+      _unreadNotifier = ProviderScope.containerOf(context, listen: false)
+          .read(friendUnreadProvider.notifier);
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _cacheUnreadNotifier();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    _isResumed = resumed;
+    final notifier = _unreadNotifier;
+    if (notifier == null) return;
+    if (resumed) {
+      notifier.setActiveFriend(widget.friendId);
+      notifier.markRead(widget.friendId);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      notifier.clearActiveFriendIf(widget.friendId);
+    }
+  }
+
+  void _markReadForMessages(List<Map<String, dynamic>> messages) {
+    if (!_isResumed || !mounted) return;
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (me == null) return;
+    bool hasNewPeer = false;
+    for (final m in messages) {
+      if (m['sender'] == widget.friendId && m['recipient'] == me) {
+        final id = m['id']?.toString();
+        if (id != null && _seenPeerMsgIds.add(id)) {
+          hasNewPeer = true;
+        }
+      }
+    }
+    if (hasNewPeer) {
+      final notifier = _unreadNotifier;
+      if (notifier != null) {
+        Future.microtask(() {
+          if (mounted && _isResumed) {
+            notifier.markRead(widget.friendId);
+          }
+        });
+      }
+    }
+  }
+
   void connect() {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return;
@@ -2160,7 +2356,7 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
           .eq('thread_id', threadId)
           .order('created_at', ascending: false)
           .limit(200);
-      if (!mounted) return;
+      if (!mounted || Supabase.instance.client.auth.currentUser?.id != me) return;
       final list = (rows as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
@@ -2169,8 +2365,9 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
         _initialLoading = false;
         _loadError = null;
       });
+      _markReadForMessages(list);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || Supabase.instance.client.auth.currentUser?.id != me) return;
       setState(() {
         _initialLoading = false;
         _loadError = 'Could not load messages. Tap refresh to retry.';
@@ -2178,21 +2375,17 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
     }
   }
   @override void dispose(){
-    try {
-      ProviderScope.containerOf(context, listen: false)
-          .read(friendUnreadProvider.notifier)
-          .setActiveFriend(null);
-    } catch (_) {}
+    WidgetsBinding.instance.removeObserver(this);
+    final notifier = _unreadNotifier;
+    final friendId = widget.friendId;
+    if (notifier != null) {
+      Future.microtask(() => notifier.clearActiveFriendIf(friendId));
+    }
     input.dispose();
     super.dispose();
   }
 
-  String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
-  }
+  String _initials(String name) => _safeAvatarInitials(name);
 
   String _formatTime(String? raw) {
     final dt = DateTime.tryParse(raw ?? '');
@@ -2203,7 +2396,15 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
   Future<void> send() async {
     final body=input.text.trim();
     final me=Supabase.instance.client.auth.currentUser?.id;
-    if(body.isEmpty || body.length>2000 || me==null || sending)return;
+    if (body.isEmpty || me == null || sending) return;
+    if (body.length > 2000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Message is too long (maximum 2,000 characters).'),
+        ),
+      );
+      return;
+    }
     setState(()=>sending=true);
     try {
       if (pendingBody != body || pendingId == null) {
@@ -2225,6 +2426,9 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
     final me=Supabase.instance.client.auth.currentUser?.id;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final onlineGreen = theme.brightness == Brightness.dark
+        ? const Color(0xFF58CC02)
+        : const Color(0xFF2B7A0B);
     final hasAvatar = widget.avatarUrl != null && widget.avatarUrl!.startsWith('https://');
     return Scaffold(
       appBar: AppBar(
@@ -2244,57 +2448,59 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
             padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
             child: Row(
               children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    CircleAvatar(
-                      radius: 19,
-                      backgroundColor: colors.primaryContainer,
-                      child: hasAvatar
-                          ? ClipOval(
-                              child: Image.network(
-                                widget.avatarUrl!,
-                                width: 38,
-                                height: 38,
-                                fit: BoxFit.cover,
-                                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                                errorBuilder: (_, __, ___) => Text(
-                                  _initials(widget.name),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w900,
-                                    color: colors.onPrimaryContainer,
+                IgnorePointer(
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 19,
+                        backgroundColor: colors.primaryContainer,
+                        child: hasAvatar
+                            ? ClipOval(
+                                child: Image.network(
+                                  widget.avatarUrl!,
+                                  width: 38,
+                                  height: 38,
+                                  fit: BoxFit.cover,
+                                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                                  errorBuilder: (_, __, ___) => Text(
+                                    _initials(widget.name),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w900,
+                                      color: colors.onPrimaryContainer,
+                                    ),
                                   ),
                                 ),
+                              )
+                            : Text(
+                                _initials(widget.name),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w900,
+                                  color: colors.onPrimaryContainer,
+                                ),
                               ),
-                            )
-                          : Text(
-                              _initials(widget.name),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w900,
-                                color: colors.onPrimaryContainer,
+                      ),
+                      if (widget.isOnline)
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF58CC02),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: colors.surface,
+                                width: 2,
                               ),
-                            ),
-                    ),
-                    if (widget.isOnline)
-                      Positioned(
-                        right: -1,
-                        bottom: -1,
-                        child: Container(
-                          width: 11,
-                          height: 11,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF58CC02),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: colors.surface,
-                              width: 2,
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -2313,19 +2519,23 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                             Container(
                               width: 7,
                               height: 7,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFF58CC02),
+                              decoration: BoxDecoration(
+                                color: onlineGreen,
                                 shape: BoxShape.circle,
                               ),
                             ),
                             const SizedBox(width: 4),
                           ],
-                          Text(
-                            widget.isOnline ? 'Online' : 'Offline or hidden',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: widget.isOnline ? FontWeight.w700 : FontWeight.w400,
-                              color: widget.isOnline ? const Color(0xFF58CC02) : colors.onSurfaceVariant,
+                          Flexible(
+                            child: Text(
+                              widget.isOnline ? 'Online' : 'Offline or hidden',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: widget.isOnline ? FontWeight.w700 : FontWeight.w400,
+                                color: widget.isOnline ? onlineGreen : colors.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ],
@@ -2382,27 +2592,60 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                       if (id != null) byId[id] = m;
                     }
                     if (snapshot.hasData) {
+                      _markReadForMessages(snapshot.data!);
                       for (final m in snapshot.data!) {
                         final id = m['id']?.toString();
                         if (id != null) byId[id] = m;
                       }
                     }
+                    int msgEpoch(Map<String, dynamic> m) =>
+                        DateTime.tryParse(m['created_at']?.toString() ?? '')
+                            ?.toUtc()
+                            .millisecondsSinceEpoch ??
+                        0;
                     final messages = byId.values
                         .where((m) =>
                             (m['sender'] == me && m['recipient'] == widget.friendId) ||
                             (m['sender'] == widget.friendId && m['recipient'] == me))
                         .toList()
-                      ..sort((a, b) => (b['created_at'] as String? ?? '')
-                          .compareTo(a['created_at'] as String? ?? ''));
+                      ..sort((a, b) {
+                        final cmp = msgEpoch(b).compareTo(msgEpoch(a));
+                        if (cmp != 0) return cmp;
+                        return (b['id']?.toString() ?? '')
+                            .compareTo(a['id']?.toString() ?? '');
+                      });
 
-                    if (messages.isEmpty && _initialLoading && !snapshot.hasData) {
+                    if (messages.isEmpty &&
+                        _initialLoading &&
+                        !snapshot.hasData &&
+                        !snapshot.hasError) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    if (messages.isEmpty && _loadError != null && snapshot.hasError) {
+                    if (messages.isEmpty &&
+                        (_loadError != null ||
+                            (snapshot.hasError && _initialLoading))) {
                       return Center(
-                        child: TextButton(
-                          onPressed: () => setState(connect),
-                          child: const Text('Chat unavailable · Retry'),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 24),
+                              child: Text(
+                                _loadError ?? 'Could not load messages. Tap retry.',
+                                style: TextStyle(color: colors.onSurfaceVariant),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _initialLoading = _cachedMessages.isEmpty;
+                                _loadError = null;
+                                connect();
+                              }),
+                              child: const Text('Chat unavailable · Retry'),
+                            ),
+                          ],
                         ),
                       );
                     }
@@ -2450,57 +2693,63 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                         ),
                       );
                     }
-                    return ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                      itemCount: messages.length,
-                      itemBuilder: (context, i) {
-                        final m = messages[i], mine = m['sender'] == me;
-                        final time = _formatTime(m['created_at'] as String?);
-                        return Align(
-                          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 520),
-                            child: Container(
-                              margin: const EdgeInsets.symmetric(vertical: 4),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: mine
-                                    ? const Color(0xFF1C75BC)
-                                    : colors.surfaceContainerHighest,
-                                borderRadius: BorderRadius.only(
-                                  topLeft: const Radius.circular(18),
-                                  topRight: const Radius.circular(18),
-                                  bottomLeft: Radius.circular(mine ? 18 : 4),
-                                  bottomRight: Radius.circular(mine ? 4 : 18),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                                children: [
-                                  SelectableText(
-                                    m['body'] as String,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      color: mine ? Colors.white : colors.onSurface,
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        final maxBubbleWidth =
+                            math.min(520.0, constraints.maxWidth * 0.82);
+                        return ListView.builder(
+                          reverse: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                          itemCount: messages.length,
+                          itemBuilder: (context, i) {
+                            final m = messages[i], mine = m['sender'] == me;
+                            final time = _formatTime(m['created_at']?.toString());
+                            return Align(
+                              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(vertical: 4),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: mine
+                                        ? const Color(0xFF1C75BC)
+                                        : colors.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.only(
+                                      topLeft: const Radius.circular(18),
+                                      topRight: const Radius.circular(18),
+                                      bottomLeft: Radius.circular(mine ? 18 : 4),
+                                      bottomRight: Radius.circular(mine ? 4 : 18),
                                     ),
                                   ),
-                                  if (time.isNotEmpty) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      time,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: mine
-                                            ? Colors.white.withOpacity(.72)
-                                            : colors.onSurfaceVariant,
+                                  child: Column(
+                                    crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                                    children: [
+                                      SelectableText(
+                                        m['body']?.toString() ?? '',
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          color: mine ? Colors.white : colors.onSurface,
+                                        ),
                                       ),
-                                    ),
-                                  ],
-                                ],
+                                      if (time.isNotEmpty) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          time,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: mine
+                                                ? Colors.white.withOpacity(.88)
+                                                : colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         );
                       },
                     );
@@ -2508,6 +2757,7 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                 ),
         ),
         SafeArea(
+          top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
             child: Row(
@@ -2516,6 +2766,7 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
                   child: TextField(
                     controller: input,
                     maxLength: 2000,
+                    maxLengthEnforcement: MaxLengthEnforcement.none,
                     maxLines: 3,
                     minLines: 1,
                     textInputAction: TextInputAction.send,

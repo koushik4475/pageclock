@@ -37,6 +37,8 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   Timer? _ringTimer;
   Timer? _autoTimeoutTimer;
   Timer? _resubscribeTimer;
+  int _resubscribeAttempts = 0;
+  DateTime? _lastTokenSyncAt;
   late final AnimationController _acceptPulse;
   bool _channelJoined = false;
   int _syncSeq = 0;
@@ -49,6 +51,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   String? _callerAvatar;
   bool _appResumed = true;
   bool _handlingAccept = false;
+  String? _pendingAcceptCallId;
   final Set<String> _handledCallIds = {};
 
   @override
@@ -60,14 +63,14 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       duration: const Duration(milliseconds: 1100),
       lowerBound: 0.96,
       upperBound: 1.06,
-    )..repeat(reverse: true);
+    );
 
     _appResumed =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed ||
             WidgetsBinding.instance.lifecycleState == null;
 
     PushTokenService.setForegroundCallHandler(_onFcmCallData);
-    PushTokenService.syncCallPushToken();
+    _syncTokenThrottled();
     _listenAuthChanges();
     _listenCallKitEvents();
     _syncChannel();
@@ -76,13 +79,25 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     });
   }
 
+  void _syncTokenThrottled() {
+    final now = DateTime.now();
+    if (_lastTokenSyncAt != null &&
+        now.difference(_lastTokenSyncAt!) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastTokenSyncAt = now;
+    PushTokenService.syncCallPushToken();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
     if (_appResumed) {
-      PushTokenService.syncCallPushToken();
+      _syncTokenThrottled();
       _syncChannel(forceResubscribe: false);
       _checkColdStartCalls();
+    } else {
+      _resubscribeTimer?.cancel();
     }
   }
 
@@ -165,15 +180,22 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         // Dismiss CallKit quietly (suppressing its spurious DECLINE event) so
         // only the in-app full-screen ring plays (no double-ring sound!).
         if (_incomingRoomName == null) {
+          final ringCallId = (extra['callId'] as String?) ?? call.id;
           await CallService.dismissCallKit(call.id, suppressDeclineEvent: true);
-          await _handleIncomingRing({
-            'callId': (extra['callId'] as String?) ?? call.id,
-            'roomName': roomName,
-            'callerId': callerId,
-            'callerName': (extra['callerName'] as String?) ?? call.nameCaller ?? 'Friend',
-            'callerAvatar': (extra['callerAvatar'] as String?) ?? call.avatar ?? '',
-            'expiresAt': expiresAt,
-          });
+          await _handleIncomingRing(
+            {
+              'callId': ringCallId,
+              'roomName': roomName,
+              'callerId': callerId,
+              'callerName': (extra['callerName'] as String?) ??
+                  call.nameCaller ??
+                  'Friend',
+              'callerAvatar':
+                  (extra['callerAvatar'] as String?) ?? call.avatar ?? '',
+              'expiresAt': expiresAt,
+            },
+            allowReentry: true,
+          );
           break;
         }
       }
@@ -184,7 +206,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     Map<String, dynamic> extra,
     String callId,
   ) async {
-    if (_handlingAccept) return;
+    if (_handlingAccept || _pendingAcceptCallId == callId) return;
     final roomName = (extra['roomName'] as String?) ?? '';
     final callerId = (extra['callerId'] as String?) ?? '';
     final callerName = (extra['callerName'] as String?) ?? 'Friend';
@@ -195,24 +217,34 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     final navCtx = pageClockNavigatorKey.currentContext;
     if (navCtx == null || !navCtx.mounted) {
       if (!mounted) return;
+      _pendingAcceptCallId = callId;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _pendingAcceptCallId = null;
         if (mounted) _acceptFromCallKit(extra, callId);
       });
       return;
     }
 
-    if (CallController.instance.hasActiveCall) {
+    final ctrl = CallController.instance;
+    if (ctrl.hasActiveCall) {
+      // C2: Never send busy for the very same call we are already accepting/in!
+      if (ctrl.callId == callId ||
+          (roomName.isNotEmpty && ctrl.roomName == roomName)) {
+        return;
+      }
       await CallService.sendBusy(peerId: callerId, roomName: roomName);
-      await CallService.dismissCallKit(callId);
+      await CallService.dismissCallKit(callId, suppressDeclineEvent: true);
       return;
     }
 
     _handlingAccept = true;
-    _stopRingingUi();
-    await CallService.dismissCallKit(callId);
+    _handledCallIds.add(callId);
+    _handledCallIds.add(roomName);
+    _stopRingingUi(dismissCallKit: false);
+    await CallService.dismissCallKit(callId, suppressDeclineEvent: true);
 
     try {
-      await CallController.instance.startOrJoinCall(
+      await ctrl.startOrJoinCall(
         context: navCtx,
         peerId: callerId,
         peerName: callerName,
@@ -275,6 +307,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _userId = uid;
     if (uid == null) {
       _stopRingingUi();
+      if (CallController.instance.hasActiveCall) {
+        CallController.instance.hangUp(reason: 'ended');
+      }
       return;
     }
 
@@ -343,14 +378,18 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       if (_channel != channel) return;
       if (status == RealtimeSubscribeStatus.subscribed) {
         _channelJoined = true;
+        _resubscribeAttempts = 0;
       } else if (status == RealtimeSubscribeStatus.channelError ||
           status == RealtimeSubscribeStatus.timedOut ||
           status == RealtimeSubscribeStatus.closed) {
         _channelJoined = false;
         debugPrint('[IncomingCallListener] channel $status: $error');
         _resubscribeTimer?.cancel();
-        _resubscribeTimer = Timer(const Duration(seconds: 3), () {
-          if (mounted && _userId == uid) {
+        if (!_appResumed) return;
+        final delaySec = (3 << _resubscribeAttempts.clamp(0, 4)).clamp(3, 30);
+        _resubscribeAttempts++;
+        _resubscribeTimer = Timer(Duration(seconds: delaySec), () {
+          if (mounted && _userId == uid && _appResumed) {
             _syncChannel(forceResubscribe: true);
           }
         });
@@ -358,7 +397,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     });
   }
 
-  Future<void> _handleIncomingRing(Map<String, dynamic> payload) async {
+  Future<void> _handleIncomingRing(
+    Map<String, dynamic> payload, {
+    bool allowReentry = false,
+  }) async {
     final callId = (payload['callId'] as String?) ?? '';
     final roomName = (payload['roomName'] as String?) ?? '';
     final callerId = (payload['callerId'] as String?) ?? '';
@@ -369,6 +411,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (DateTime.now().millisecondsSinceEpoch > expiresAt) return;
 
     final dedupeKey = callId.isNotEmpty ? callId : roomName;
+    if (allowReentry) {
+      _handledCallIds.remove(dedupeKey);
+    }
     if (!_handledCallIds.add(dedupeKey)) return;
     if (_handledCallIds.length > 200) {
       _handledCallIds.remove(_handledCallIds.first);
@@ -376,6 +421,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
 
     final ctrl = CallController.instance;
     if (ctrl.hasActiveCall) {
+      if (ctrl.callId == dedupeKey ||
+          (roomName.isNotEmpty && ctrl.roomName == roomName)) {
+        return;
+      }
       // Real glare handling: if calling this same friend simultaneously, lower
       // userId wins cleanly and we switch into their room.
       if (ctrl.peerId == callerId &&
@@ -469,6 +518,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _ringTimer = null;
     _autoTimeoutTimer?.cancel();
     _autoTimeoutTimer = null;
+    CompletionSoundService.stopPreview();
+    if (_acceptPulse.isAnimating) {
+      _acceptPulse.stop();
+      _acceptPulse.value = 1.0;
+    }
     final oldId = _incomingCallId;
     if (dismissCallKit && oldId != null) {
       CallService.dismissCallKit(oldId, suppressDeclineEvent: true);
@@ -550,8 +604,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   @override
   Widget build(BuildContext context) {
     final activeRing = _incomingRoomName != null;
+    if (activeRing && !_acceptPulse.isAnimating) {
+      _acceptPulse.repeat(reverse: true);
+    } else if (!activeRing && _acceptPulse.isAnimating) {
+      _acceptPulse.stop();
+      _acceptPulse.value = 1.0;
+    }
     final ctrl = CallController.instance;
     final width = MediaQuery.sizeOf(context).width;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final isWide = width >= 720;
 
     return Stack(
@@ -565,7 +626,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
               return const SizedBox.shrink();
             }
             return Positioned(
-              bottom: isWide ? 24 : 84,
+              bottom: (isWide ? 24 : 84) + keyboardInset,
               right: isWide ? 24 : 14,
               left: isWide ? null : 14,
               child: SafeArea(
@@ -664,17 +725,21 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                                               ),
                                               const SizedBox(width: 5),
                                             ],
-                                            Text(
-                                              ctrl.statusLabel,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w600,
-                                                color: ctrl.isConnected
-                                                    ? CallTheme.emerald
-                                                    : CallTheme.accent,
-                                                fontFeatures: const [
-                                                  FontFeature.tabularFigures(),
-                                                ],
+                                            Flexible(
+                                              child: Text(
+                                                ctrl.statusLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: ctrl.isConnected
+                                                      ? CallTheme.emerald
+                                                      : CallTheme.accent,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
                                               ),
                                             ),
                                           ],
@@ -797,12 +862,16 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                                         height: 12,
                                       ),
                                       SizedBox(width: 7),
-                                      Text(
-                                        'Incoming audio call',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: CallTheme.accent,
+                                      Flexible(
+                                        child: Text(
+                                          'Incoming audio call',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: CallTheme.accent,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -930,7 +999,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                                                   ],
                                                 ),
                                                 child: Material(
-                                                  color: CallTheme.emerald,
+                                                  color: const Color(0xFF15803D),
                                                   shape: const CircleBorder(),
                                                   child: InkWell(
                                                     customBorder:

@@ -9,7 +9,9 @@ import '../../../core/cloud/auth_callback.dart';
 import '../../../core/cloud/cloud_config.dart';
 import '../../../core/engine/stopwatch_engine.dart';
 import '../../../core/repository/session_repository.dart';
+import '../../../core/services/push_token_service.dart';
 import '../../../core/settings/app_settings.dart';
+import '../../friends/friend_unread_provider.dart';
 import '../data/auth_repository.dart';
 import '../domain/auth_models.dart';
 
@@ -221,7 +223,13 @@ class AuthController extends StateNotifier<AuthState> {
 
     state = const AuthState.loading();
     try {
+      try {
+        await PushTokenService.unregisterCurrentToken();
+      } catch (_) {}
       await _authRepository?.signOut();
+      try {
+        _ref.read(friendUnreadProvider.notifier).reset();
+      } catch (_) {}
       await _ref.read(accountScopeProvider.notifier).setGuest();
       state = const AuthState.unauthenticated();
       return true;
@@ -244,11 +252,18 @@ class AuthController extends StateNotifier<AuthState> {
 
     state = const AuthState.loading();
     try {
+      try {
+        await PushTokenService.unregisterCurrentToken();
+      } catch (_) {}
       final deleted = await _authRepository?.deleteAccount() ?? false;
       if (deleted) {
-        // Wipe local user partition and sync metadata
+        // Wipe local user partition, subjects, and sync metadata
         await _prefs.remove(AccountScope.userSessionsKey(currentUser.id));
+        await _prefs.remove(AccountScope.userSubjectsKey(currentUser.id));
         await _prefs.remove(AccountScope.syncMetaKey(currentUser.id));
+        try {
+          _ref.read(friendUnreadProvider.notifier).reset();
+        } catch (_) {}
         await _ref.read(accountScopeProvider.notifier).setGuest();
         state = const AuthState.unauthenticated();
         return true;

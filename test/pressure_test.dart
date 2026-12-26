@@ -195,8 +195,8 @@ void main() {
       expect(zeroSession.calculateCurrentDurationMs(now + 5000), equals(0));
 
       // Case 4: Spanning midnight across Year Leap Day (2024-02-29 to 2024-03-01)
-      final leapStart = DateTime(2024, 2, 29, 23, 40);
-      final leapEnd = DateTime(2024, 3, 1, 0, 30);
+      final leapStart = DateTime.utc(2024, 2, 29, 23, 40);
+      final leapEnd = DateTime.utc(2024, 3, 1, 0, 30);
       final leapSession = ReadingSession(
         id: 'leap-session',
         startedAtUtc: leapStart.millisecondsSinceEpoch,

@@ -33,7 +33,7 @@ class FriendsWorkspace extends StatelessWidget {
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) onClose();
             },
-            child: SafeArea(top: false, child: conversation!),
+            child: SafeArea(top: false, bottom: false, child: conversation!),
           );
         }
 

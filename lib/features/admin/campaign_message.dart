@@ -43,8 +43,23 @@ class CampaignMessage extends StatelessWidget {
       Text(title, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 8),
       Text.rich(campaignText(source)),
-      if (image != null) Image.memory(base64Decode(image!), height: 200, fit: BoxFit.contain,
-        cacheWidth: 800, errorBuilder: (_, __, ___) => const Text('Image unavailable')),
+      if (image != null)
+        Builder(
+          builder: (_) {
+            try {
+              final bytes = base64Decode(image!);
+              return Image.memory(
+                bytes,
+                height: 200,
+                fit: BoxFit.contain,
+                cacheWidth: 800,
+                errorBuilder: (_, __, ___) => const Text('Image unavailable'),
+              );
+            } catch (_) {
+              return const Text('Image unavailable');
+            }
+          },
+        ),
     ],
   );
 }

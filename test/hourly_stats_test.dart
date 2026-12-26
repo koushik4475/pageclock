@@ -7,8 +7,8 @@ void main() {
     test('Session within single hour buckets all minutes to that hour', () {
       // 14:00 to 14:45 local time
       final tzOffsetMin = DateTime.now().timeZoneOffset.inMinutes;
-      final startUtc = DateTime(2026, 11, 7, 14, 0).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
-      final endUtc = DateTime(2026, 11, 7, 14, 45).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
+      final startUtc = DateTime.utc(2026, 11, 7, 14, 0).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
+      final endUtc = DateTime.utc(2026, 11, 7, 14, 45).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
 
       final session = ReadingSession(
         id: 'test-1',
@@ -32,8 +32,8 @@ void main() {
     test('Session spanning across hour boundary splits correctly', () {
       // 10:30 to 11:15 local time (30 mins in hour 10, 15 mins in hour 11)
       final tzOffsetMin = DateTime.now().timeZoneOffset.inMinutes;
-      final startUtc = DateTime(2026, 11, 7, 10, 30).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
-      final endUtc = DateTime(2026, 11, 7, 11, 15).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
+      final startUtc = DateTime.utc(2026, 11, 7, 10, 30).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
+      final endUtc = DateTime.utc(2026, 11, 7, 11, 15).subtract(Duration(minutes: tzOffsetMin)).millisecondsSinceEpoch;
 
       final session = ReadingSession(
         id: 'test-2',

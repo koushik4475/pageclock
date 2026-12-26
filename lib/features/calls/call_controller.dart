@@ -47,8 +47,12 @@ class CallController extends ChangeNotifier {
   bool _togglingMute = false;
   bool _togglingSpeaker = false;
   bool _togglingNoise = false;
+  bool _ncTouchedByUser = false;
+  bool _pendingNcRestart = false;
   bool _promptingFsi = false;
   bool _disposing = false;
+  int _callGen = 0;
+  Route<void>? _callRoute;
 
   CallPhase phase = CallPhase.idle;
   String? callId;
@@ -174,27 +178,33 @@ class CallController extends ChangeNotifier {
     localQuality = ConnectionQuality.unknown;
     peerQuality = ConnectionQuality.unknown;
     _disposing = false;
+    final gen = ++_callGen;
     notifyListeners();
 
     final nav = pageClockNavigatorKey.currentState ??
         Navigator.of(context, rootNavigator: true);
 
-    // Push the lightweight view immediately for snappy feedback.
-    nav.push(
-      MaterialPageRoute<void>(
+    // Push the lightweight view immediately for snappy feedback (replace if glare).
+    if (_callRoute == null || !(_callRoute?.isActive ?? false)) {
+      final route = MaterialPageRoute<void>(
         fullscreenDialog: true,
         builder: (_) => const AudioCallScreen(),
-      ),
-    );
+      );
+      _callRoute = route;
+      nav.push(route);
+    }
 
-    _connectInBackground(incomingRoomName: incomingRoomName);
+    _connectInBackground(incomingRoomName: incomingRoomName, gen: gen);
   }
 
-  Future<void> _connectInBackground({String? incomingRoomName}) async {
+  Future<void> _connectInBackground({
+    String? incomingRoomName,
+    required int gen,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedNoise = prefs.getBool(_noiseCancellationPrefKey);
-      if (savedNoise != null) {
+      if (savedNoise != null && !_ncTouchedByUser) {
         noiseCancellation = savedNoise;
       }
       if (CallService.isAndroid &&
@@ -204,11 +214,11 @@ class CallController extends ChangeNotifier {
           showFsiTip = true;
         }
       }
-      if (_disposing) return;
+      if (_disposing || gen != _callGen) return;
       notifyListeners();
 
       final hasMic = await _ensurePermissions();
-      if (_disposing) return;
+      if (_disposing || gen != _callGen) return;
       if (!hasMic) {
         _terminate(
           message: 'Microphone permission is required for audio calls.',
@@ -232,7 +242,7 @@ class CallController extends ChangeNotifier {
             )
           : await CallService.startAudioCall(calleeId: targetPeerId);
 
-      if (_disposing) {
+      if (_disposing || gen != _callGen) {
         unawaited(
           CallService.endCall(peerId: targetPeerId, roomName: payload.roomName),
         );
@@ -292,7 +302,7 @@ class CallController extends ChangeNotifier {
         ..on<ParticipantConnectedEvent>((_) => _handlePeerJoined())
         ..on<ParticipantDisconnectedEvent>((_) {
           if (!_disposing) {
-            _terminate(message: 'Call ended', notifyPeer: true, reason: 'ended');
+            _terminate(message: 'Call ended', notifyPeer: false, reason: 'ended');
           }
         })
         ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
@@ -330,7 +340,10 @@ class CallController extends ChangeNotifier {
         })
         ..on<AudioPlaybackStatusChanged>((e) {
           if (kIsWeb) {
-            needsAudioUnlock = !e.isPlaying;
+            final hasRemoteAudio = room.remoteParticipants.values.any(
+              (p) => p.audioTrackPublications.isNotEmpty,
+            );
+            needsAudioUnlock = !e.isPlaying && hasRemoteAudio;
             notifyListeners();
           }
         })
@@ -346,7 +359,7 @@ class CallController extends ChangeNotifier {
             localQuality = ConnectionQuality.unknown;
             phase = elapsedSeconds > 0 || room.remoteParticipants.isNotEmpty
                 ? CallPhase.connected
-                : CallPhase.ringing;
+                : (isIncoming ? CallPhase.connecting : CallPhase.ringing);
             notifyListeners();
           }
         })
@@ -360,7 +373,7 @@ class CallController extends ChangeNotifier {
           .connect(payload.url, payload.token)
           .timeout(const Duration(seconds: 15));
 
-      if (_disposing) {
+      if (_disposing || gen != _callGen) {
         await listener.dispose();
         await room.disconnect();
         await room.dispose();
@@ -548,6 +561,9 @@ class CallController extends ChangeNotifier {
 
   void _startRingback() {
     _ringbackTimer?.cancel();
+    if (!isConnected && !_disposing) {
+      CompletionSoundService.playCalmChime();
+    }
     _ringbackTimer = Timer.periodic(const Duration(milliseconds: 3500), (_) {
       if (!isConnected && !_disposing) {
         CompletionSoundService.playCalmChime();
@@ -558,6 +574,7 @@ class CallController extends ChangeNotifier {
   void _stopRingback() {
     _ringbackTimer?.cancel();
     _ringbackTimer = null;
+    CompletionSoundService.stopPreview();
   }
 
   Future<bool> _ensurePermissions() async {
@@ -585,6 +602,19 @@ class CallController extends ChangeNotifier {
     notifyListeners();
     try {
       await _room?.localParticipant?.setMicrophoneEnabled(!next);
+      // C5: Apply deferred NC capture options once unmuting.
+      if (!next && _pendingNcRestart) {
+        _pendingNcRestart = false;
+        final local = _room?.localParticipant;
+        if (local != null) {
+          for (final pub in local.audioTrackPublications) {
+            final track = pub.track;
+            if (track is LocalAudioTrack) {
+              await track.restartTrack(_captureOptions(noiseCancellation));
+            }
+          }
+        }
+      }
     } catch (_) {
       muted = !next;
       notifyListeners();
@@ -600,9 +630,10 @@ class CallController extends ChangeNotifier {
     speakerOn = next;
     notifyListeners();
     try {
+      // M2: Do not force speaker over Bluetooth/wired headsets.
       await AudioManager.instance.setSpeakerOutputPreferred(
         next,
-        force: true,
+        force: false,
       );
     } catch (_) {
       speakerOn = !next;
@@ -615,25 +646,30 @@ class CallController extends ChangeNotifier {
   Future<void> toggleNoiseCancellation() async {
     if (_togglingNoise || _disposing) return;
     _togglingNoise = true;
+    _ncTouchedByUser = true;
     final prev = noiseCancellation;
     final next = !prev;
     noiseCancellation = next;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_noiseCancellationPrefKey, next);
-
-      // livekit_client 2.16.0 requires restartTrack() to actually swap
-      // AudioCaptureOptions on an existing published mic track.
-      final local = _room?.localParticipant;
-      if (local != null) {
-        for (final pub in local.audioTrackPublications) {
-          final track = pub.track;
-          if (track is LocalAudioTrack) {
-            await track.restartTrack(_captureOptions(next));
+      // C5: livekit_client 2.16.0 restartTrack() creates an enabled track and
+      // drops muted state! If muted, defer restart until unmute so zero audio leaks.
+      if (muted) {
+        _pendingNcRestart = true;
+      } else {
+        final local = _room?.localParticipant;
+        if (local != null) {
+          for (final pub in local.audioTrackPublications) {
+            final track = pub.track;
+            if (track is LocalAudioTrack) {
+              await track.restartTrack(_captureOptions(next));
+            }
           }
         }
       }
+      // M8: Persist preference ONLY after restartTrack succeeds.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_noiseCancellationPrefKey, next);
     } catch (_) {
       noiseCancellation = prev;
       notifyListeners();
@@ -645,7 +681,7 @@ class CallController extends ChangeNotifier {
   Future<void> unlockWebAudio() async {
     try {
       await _room?.startAudio();
-      needsAudioUnlock = false;
+      needsAudioUnlock = !(_room?.canPlaybackAudio ?? true);
       notifyListeners();
     } catch (_) {}
   }
@@ -670,8 +706,10 @@ class CallController extends ChangeNotifier {
     isScreenVisible = false;
     notifyListeners();
     final nav = pageClockNavigatorKey.currentState;
-    if (nav != null && nav.canPop()) {
-      nav.pop();
+    final route = _callRoute;
+    _callRoute = null;
+    if (nav != null && route != null && route.isActive) {
+      nav.removeRoute(route);
     }
   }
 
@@ -682,12 +720,12 @@ class CallController extends ChangeNotifier {
     notifyListeners();
     final nav = pageClockNavigatorKey.currentState;
     if (nav == null) return;
-    nav.push(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => const AudioCallScreen(),
-      ),
+    final route = MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => const AudioCallScreen(),
     );
+    _callRoute = route;
+    nav.push(route);
   }
 
   void hangUp({String reason = 'ended'}) {
@@ -737,8 +775,10 @@ class CallController extends ChangeNotifier {
 
     if (popScreen && wasVisible) {
       final nav = pageClockNavigatorKey.currentState;
-      if (nav != null && nav.canPop()) {
-        nav.pop();
+      final route = _callRoute;
+      _callRoute = null;
+      if (nav != null && route != null && route.isActive) {
+        nav.removeRoute(route);
       }
     }
 

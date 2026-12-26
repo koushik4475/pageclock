@@ -313,7 +313,7 @@ class StatsEngine {
 
     while ((dailyTotals[checkDate] ?? 0) >= thresholdMinutes) {
       current++;
-      checkDate = checkDate.subtract(const Duration(days: 1));
+      checkDate = _calendarDay(checkDate, -1);
     }
 
     // Best streak: longest consecutive run all-time
