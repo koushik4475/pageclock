@@ -14,7 +14,7 @@ if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -cne "refs/tags/$tag" 
     $tag -cnotmatch '^v(\d+\.\d+\.\d+)\+([1-9]\d*)$') { throw 'Expected a version tag push' }
 $version = $Matches[1]
 $build = [int]$Matches[2]
-if (!(Get-Content pubspec.yaml -contains "version: $version+$build")) { throw 'Version mismatch' }
+if ((Get-Content pubspec.yaml) -notcontains "version: $version+$build") { throw 'Version mismatch' }
 function Assert-ReleaseHead {
     if (!$sha -or (git rev-parse HEAD) -ne $sha -or
         (Get-ReleaseData 'commits/main').sha -ne $sha -or
