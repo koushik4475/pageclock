@@ -95,6 +95,14 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (_appResumed) {
       _syncTokenThrottled();
       _syncChannel(forceResubscribe: false);
+      // If the in-app full-screen incoming UI is already visible, ensure no
+      // stray CallKit heads-up Accept/Decline popup remains posted.
+      if (_incomingRoomName != null) {
+        CallService.hideCallKitPopup(
+          _incomingCallId,
+          roomName: _incomingRoomName,
+        );
+      }
       _checkColdStartCalls();
     } else {
       _resubscribeTimer?.cancel();
@@ -122,6 +130,24 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _callkitSub = FlutterCallkitIncoming.onEvent.listen((event) {
       if (event == null) return;
       switch (event) {
+        case CallEventActionCallIncoming(:final callKitParams):
+          final extra = callKitParams.extra ?? const <String, dynamic>{};
+          final roomName = (extra['roomName'] as String?) ?? '';
+          _handledCallIds.add(callKitParams.id);
+          if (roomName.isNotEmpty) _handledCallIds.add(roomName);
+          // If the in-app full-screen call UI is already showing for this call
+          // (or user is already inside an active call for it), immediately hide
+          // the duplicate CallKit heads-up Accept/Decline popup!
+          final ctrl = CallController.instance;
+          final sameInAppRing = _incomingRoomName != null &&
+              (_incomingCallId == callKitParams.id ||
+                  (roomName.isNotEmpty && _incomingRoomName == roomName));
+          final sameActiveCall = ctrl.hasActiveCall &&
+              (ctrl.callId == callKitParams.id ||
+                  (roomName.isNotEmpty && ctrl.roomName == roomName));
+          if (sameInAppRing || sameActiveCall) {
+            CallService.hideCallKitPopup(callKitParams.id, roomName: roomName);
+          }
         case CallEventActionCallAccept(:final callKitParams):
           final extra = callKitParams.extra ?? const <String, dynamic>{};
           _acceptFromCallKit(extra, callKitParams.id);
@@ -179,9 +205,17 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         // Unaccepted ringing call still live when user opened PageClock manually!
         // Dismiss CallKit quietly (suppressing its spurious DECLINE event) so
         // only the in-app full-screen ring plays (no double-ring sound!).
+        if (_incomingRoomName == roomName) {
+          await CallService.hideCallKitPopup(call.id, roomName: roomName);
+          continue;
+        }
         if (_incomingRoomName == null) {
           final ringCallId = (extra['callId'] as String?) ?? call.id;
-          await CallService.dismissCallKit(call.id, suppressDeclineEvent: true);
+          await CallService.dismissCallKit(
+            call.id,
+            suppressDeclineEvent: true,
+            roomName: roomName,
+          );
           await _handleIncomingRing(
             {
               'callId': ringCallId,
@@ -451,6 +485,13 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     }
 
     if (_incomingRoomName != null) {
+      // Never send busy if this ring is a duplicate for the call already showing!
+      if (_incomingRoomName == roomName || _incomingCallId == dedupeKey) {
+        if (CallService.isAndroid) {
+          unawaited(CallService.hideCallKitPopup(dedupeKey, roomName: roomName));
+        }
+        return;
+      }
       await CallService.sendBusy(peerId: callerId, roomName: roomName);
       return;
     }
@@ -461,6 +502,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (avatar != null && avatar.isEmpty) avatar = null;
 
     if (CallService.isAndroid && !_appResumed) {
+      // Cross-isolate guard: background FCM isolate may already be ringing!
+      if (await CallService.isCallActiveInCallKit(dedupeKey, roomName: roomName)) {
+        unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
+        return;
+      }
       final shown = await CallService.showCallKitIncoming(
         callId: dedupeKey,
         roomName: roomName,
@@ -481,6 +527,17 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (!mounted) {
       _handledCallIds.remove(dedupeKey);
       return;
+    }
+    // Foreground handoff: guarantee zero lingering CallKit heads-up Accept/Decline
+    // popup when showing our in-app full-screen incoming call screen!
+    if (CallService.isAndroid &&
+        await CallService.isCallActiveInCallKit(dedupeKey, roomName: roomName)) {
+      await CallService.dismissCallKit(
+        dedupeKey,
+        suppressDeclineEvent: true,
+        roomName: roomName,
+      );
+      if (!mounted) return;
     }
     unawaited(CallService.sendRingingAck(peerId: callerId, roomName: roomName));
     setState(() {
@@ -551,8 +608,13 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       _acceptPulse.value = 1.0;
     }
     final oldId = _incomingCallId;
-    if (dismissCallKit && oldId != null) {
-      CallService.dismissCallKit(oldId, suppressDeclineEvent: true);
+    final oldRoom = _incomingRoomName;
+    if (dismissCallKit && (oldId != null || oldRoom != null)) {
+      CallService.dismissCallKit(
+        oldId,
+        suppressDeclineEvent: true,
+        roomName: oldRoom,
+      );
     }
     if (mounted && _incomingRoomName != null) {
       setState(() {

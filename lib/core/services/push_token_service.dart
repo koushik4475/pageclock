@@ -37,6 +37,10 @@ Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
       return;
     }
 
+    if (await CallService.isCallActiveInCallKit(callId, roomName: roomName)) {
+      return;
+    }
+
     await CallService.showCallKitIncoming(
       callId: callId,
       roomName: roomName,

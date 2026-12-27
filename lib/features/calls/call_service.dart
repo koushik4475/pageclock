@@ -169,6 +169,60 @@ class CallService {
     }
   }
 
+  static final Set<String> _inFlightShowIds = {};
+
+  /// Checks Android's shared `ACTIVE_CALLS` store (works across BOTH the
+  /// background FCM isolate and the main UI isolate!).
+  static Future<bool> isCallActiveInCallKit(
+    String callId, {
+    String? roomName,
+  }) async {
+    if (!isAndroid) return false;
+    try {
+      final calls = await FlutterCallkitIncoming.activeCalls();
+      for (final call in calls) {
+        if (call.id == callId) return true;
+        final extra = call.extra;
+        if (roomName != null &&
+            roomName.isNotEmpty &&
+            extra != null &&
+            (extra['roomName'] as String?) == roomName) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Silently hides the CallKit notification/heads-up popup AND stops its
+  /// ringtone WITHOUT broadcasting `ACTION_CALL_DECLINE` across isolates.
+  static Future<void> hideCallKitPopup(
+    String? callId, {
+    String? roomName,
+  }) async {
+    if (!isAndroid) return;
+    try {
+      if (callId != null && callId.isNotEmpty) {
+        await FlutterCallkitIncoming.hideCallkitIncoming(
+          CallKitParams(id: callId),
+        );
+      }
+      if (roomName != null && roomName.isNotEmpty) {
+        final calls = await FlutterCallkitIncoming.activeCalls();
+        for (final call in calls) {
+          final extra = call.extra;
+          if (extra != null && (extra['roomName'] as String?) == roomName) {
+            if (call.id != callId) {
+              await FlutterCallkitIncoming.hideCallkitIncoming(
+                CallKitParams(id: call.id),
+              );
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   static Future<bool> showCallKitIncoming({
     required String callId,
     required String roomName,
@@ -181,14 +235,27 @@ class CallService {
     final remainingMs = expiresAtMs - DateTime.now().millisecondsSinceEpoch;
     if (remainingMs <= 1500) return false;
 
-    final safeName = callerName.trim().isEmpty ? 'Friend' : callerName.trim();
-    final trimmedAvatar = callerAvatar?.trim();
-    final safeAvatar =
-        (trimmedAvatar != null && trimmedAvatar.startsWith('https://'))
-            ? trimmedAvatar
-            : null;
-
+    // Cross-isolate & same-isolate deduplication: NEVER post a 2nd CallKit
+    // notification or heads-up Accept/Decline popup for the same call!
+    final addedCall = _inFlightShowIds.add(callId);
+    if (!addedCall) return true;
+    final addedRoom = _inFlightShowIds.add(roomName);
+    if (!addedRoom) {
+      _inFlightShowIds.remove(callId);
+      return true;
+    }
     try {
+      if (await isCallActiveInCallKit(callId, roomName: roomName)) {
+        return true;
+      }
+
+      final safeName = callerName.trim().isEmpty ? 'Friend' : callerName.trim();
+      final trimmedAvatar = callerAvatar?.trim();
+      final safeAvatar =
+          (trimmedAvatar != null && trimmedAvatar.startsWith('https://'))
+              ? trimmedAvatar
+              : null;
+
       await FlutterCallkitIncoming.showCallkitIncoming(
         CallKitParams(
           id: callId,
@@ -236,6 +303,9 @@ class CallService {
     } catch (e) {
       debugPrint('[CallService] showCallKitIncoming failed: $e');
       return false;
+    } finally {
+      _inFlightShowIds.remove(callId);
+      _inFlightShowIds.remove(roomName);
     }
   }
 
@@ -253,16 +323,28 @@ class CallService {
     return _suppressedDeclineIds.remove(callId);
   }
 
-  static Future<void> dismissCallKit(String? callId, {bool suppressDeclineEvent = true}) async {
+  static Future<void> dismissCallKit(
+    String? callId, {
+    bool suppressDeclineEvent = true,
+    String? roomName,
+  }) async {
     if (!isAndroid) return;
     if (suppressDeclineEvent) {
       suppressNextDecline(callId);
     }
     try {
+      await hideCallKitPopup(callId, roomName: roomName);
       if (callId != null && callId.isNotEmpty) {
         await FlutterCallkitIncoming.endCall(callId);
-      } else {
-        await FlutterCallkitIncoming.endAllCalls();
+      } else if (roomName != null && roomName.isNotEmpty) {
+        final calls = await FlutterCallkitIncoming.activeCalls();
+        for (final call in calls) {
+          final extra = call.extra;
+          if (extra != null && (extra['roomName'] as String?) == roomName) {
+            if (suppressDeclineEvent) suppressNextDecline(call.id);
+            await FlutterCallkitIncoming.endCall(call.id);
+          }
+        }
       }
     } catch (_) {}
   }
