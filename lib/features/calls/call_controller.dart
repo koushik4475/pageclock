@@ -144,6 +144,7 @@ class CallController extends ChangeNotifier {
     String? peerAvatarUrl,
     String? incomingRoomName,
     String? incomingCallId,
+    bool acceptedFromCallKit = false,
   }) async {
     // Synchronous guard prevents rapid double-taps from creating 2 rooms.
     if (_openingGuard) return;
@@ -195,11 +196,16 @@ class CallController extends ChangeNotifier {
       nav.push(route);
     }
 
-    _connectInBackground(incomingRoomName: incomingRoomName, gen: gen);
+    _connectInBackground(
+      incomingRoomName: incomingRoomName,
+      acceptedFromCallKit: acceptedFromCallKit,
+      gen: gen,
+    );
   }
 
   Future<void> _connectInBackground({
     String? incomingRoomName,
+    bool acceptedFromCallKit = false,
     required int gen,
   }) async {
     try {
@@ -254,6 +260,21 @@ class CallController extends ChangeNotifier {
       callId = payload.callId.isNotEmpty
           ? payload.callId
           : (callId ?? payload.roomName);
+
+      // Keep a persistent Android ongoing-call notification + phoneCall/mic FGS
+      // alive for outgoing and in-app-accepted calls (CallKit-accepted calls
+      // already started it inside CallkitNotificationService).
+      if (!acceptedFromCallKit && CallService.isAndroid) {
+        unawaited(
+          CallService.startOngoingCallKit(
+            callId: callId!,
+            roomName: payload.roomName,
+            peerId: targetPeerId,
+            peerName: peerName,
+            peerAvatar: peerAvatarUrl,
+          ),
+        );
+      }
 
       if (!isIncoming) {
         phase = CallPhase.calling;
@@ -537,6 +558,10 @@ class CallController extends ChangeNotifier {
     _stopRingRetry();
     _stopRingback();
     phase = CallPhase.connected;
+    final cId = callId;
+    if (cId != null && cId.isNotEmpty) {
+      unawaited(CallService.setCallConnected(cId));
+    }
     notifyListeners();
     _durationTimer?.cancel();
     _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {

@@ -270,6 +270,11 @@ class CallService {
             isShowCallback: false,
             subtitle: 'Missed audio call',
           ),
+          callingNotification: const NotificationParams(
+            showNotification: true,
+            isShowCallback: false,
+            subtitle: 'Ongoing audio call',
+          ),
           extra: <String, dynamic>{
             'callId': callId,
             'roomName': roomName,
@@ -321,6 +326,71 @@ class CallService {
 
   static bool consumeSuppressedDecline(String callId) {
     return _suppressedDeclineIds.remove(callId);
+  }
+
+  /// Starts the persistent Android ongoing call notification + `phoneCall |
+  /// microphone` foreground service for outgoing or in-app-accepted calls so
+  /// the user ALWAYS sees their active call status and can hang up even after
+  /// closing the full-screen UI or locking the phone.
+  static Future<void> startOngoingCallKit({
+    required String callId,
+    required String roomName,
+    required String peerId,
+    required String peerName,
+    String? peerAvatar,
+  }) async {
+    if (!isAndroid || callId.isEmpty) return;
+    final safeName = peerName.trim().isEmpty ? 'Friend' : peerName.trim();
+    final trimmedAvatar = peerAvatar?.trim();
+    final safeAvatar =
+        (trimmedAvatar != null && trimmedAvatar.startsWith('https://'))
+            ? trimmedAvatar
+            : null;
+    try {
+      if (await isCallActiveInCallKit(callId, roomName: roomName)) return;
+      await FlutterCallkitIncoming.startCall(
+        CallKitParams(
+          id: callId,
+          nameCaller: safeName,
+          appName: 'PageClock',
+          avatar: safeAvatar,
+          handle: 'PageClock Audio',
+          type: 0,
+          callingNotification: const NotificationParams(
+            showNotification: true,
+            isShowCallback: false,
+            subtitle: 'Ongoing audio call',
+          ),
+          extra: <String, dynamic>{
+            'callId': callId,
+            'roomName': roomName,
+            'callerId': peerId,
+            'callerName': safeName,
+            'callerAvatar': safeAvatar ?? '',
+          },
+          android: const AndroidParams(
+            isCustomNotification: false,
+            isShowLogo: false,
+            isShowCallID: true,
+            isShowFullLockedScreen: true,
+            isFullScreen: false,
+            isImportant: true,
+            backgroundColor: '#0C1017',
+            actionColor: '#22C55E',
+            textColor: '#FFFFFF',
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('[CallService] startOngoingCallKit failed: $e');
+    }
+  }
+
+  static Future<void> setCallConnected(String? callId) async {
+    if (!isAndroid || callId == null || callId.isEmpty) return;
+    try {
+      await FlutterCallkitIncoming.setCallConnected(callId);
+    } catch (_) {}
   }
 
   static Future<void> dismissCallKit(

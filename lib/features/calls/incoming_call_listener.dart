@@ -103,6 +103,13 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           roomName: _incomingRoomName,
         );
       }
+      // If a call is active and neither the screen nor mini-bar is visible
+      // (e.g. returning from locked screen after CallKit Accept), bring the
+      // call screen right back so the user always sees their live call!
+      final ctrl = CallController.instance;
+      if (ctrl.hasActiveCall && !ctrl.isScreenVisible && !ctrl.isMinimized) {
+        ctrl.restoreCallScreen();
+      }
       _checkColdStartCalls();
     } else {
       _resubscribeTimer?.cancel();
@@ -169,8 +176,17 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
             );
           }
         case CallEventActionCallEnded(:final callKitParams):
+          final extra = callKitParams.extra ?? const <String, dynamic>{};
+          final roomName = (extra['roomName'] as String?) ?? '';
           if (_incomingCallId == callKitParams.id) {
-            _stopRingingUi();
+            _stopRingingUi(dismissCallKit: false);
+          }
+          final ctrl = CallController.instance;
+          if (ctrl.hasActiveCall &&
+              (ctrl.callId == callKitParams.id ||
+                  (roomName.isNotEmpty && ctrl.roomName == roomName))) {
+            // User tapped Hang Up on the persistent ongoing call notification.
+            ctrl.hangUp(reason: 'ended');
           }
         case CallEventActionCallTimeout(:final id):
           if (_incomingCallId == id) {
@@ -275,7 +291,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _handledCallIds.add(callId);
     _handledCallIds.add(roomName);
     _stopRingingUi(dismissCallKit: false);
-    await CallService.dismissCallKit(callId, suppressDeclineEvent: true);
+    // CRITICAL: Do NOT call dismissCallKit/endCall here! Calling endCall()
+    // stops CallkitNotificationService — killing the persistent ongoing-call
+    // notification and microphone foreground service on locked phones!
+    // hideCallKitPopup clears only the incoming Accept/Decline banner/ringtone.
+    await CallService.hideCallKitPopup(callId, roomName: roomName);
 
     try {
       await ctrl.startOrJoinCall(
@@ -288,6 +308,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
                 : null,
         incomingRoomName: roomName,
         incomingCallId: callId,
+        acceptedFromCallKit: true,
       );
     } finally {
       _handlingAccept = false;
@@ -641,7 +662,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     if (navCtx == null || !navCtx.mounted) return;
 
     _handlingAccept = true;
-    _stopRingingUi();
+    _stopRingingUi(dismissCallKit: false);
+    if (CallService.isAndroid &&
+        await CallService.isCallActiveInCallKit(callId ?? '', roomName: roomName)) {
+      await CallService.dismissCallKit(
+        callId,
+        suppressDeclineEvent: true,
+        roomName: roomName,
+      );
+    }
 
     try {
       await CallController.instance.startOrJoinCall(
@@ -651,6 +680,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         peerAvatarUrl: callerAvatar,
         incomingRoomName: roomName,
         incomingCallId: callId,
+        acceptedFromCallKit: false,
       );
     } finally {
       _handlingAccept = false;
