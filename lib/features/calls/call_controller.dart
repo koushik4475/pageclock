@@ -788,7 +788,9 @@ class CallController extends ChangeNotifier {
     if (notifyPeer && pId != null && rName != null) {
       unawaited(CallService.endCall(peerId: pId, roomName: rName, reason: reason));
     }
-    unawaited(CallService.dismissCallKit(cId));
+    if (cId != null && cId.isNotEmpty) {
+      unawaited(CallService.dismissCallKit(cId));
+    }
     unawaited(_cleanupRoom());
 
     if (popScreen && wasVisible) {

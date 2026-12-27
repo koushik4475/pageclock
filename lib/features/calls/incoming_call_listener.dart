@@ -271,13 +271,24 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
         'callerAvatar': data['caller_avatar'],
         'expiresAt': int.tryParse((data['expires_at'] as String?) ?? '') ?? 0,
       });
-    } else if (type == 'call_ended' ||
-        type == 'cancel_call' ||
-        type == 'answered_elsewhere') {
-      _handleEndSignal({
-        'callId': data['call_id'],
-        'roomName': data['room_name'],
-      });
+    } else if (type == 'call_ended' || type == 'cancel_call') {
+      _handleEndSignal(
+        {
+          'callId': data['call_id'],
+          'roomName': data['room_name'],
+          'reason': data['reason'],
+        },
+        endActiveCall: true,
+      );
+    } else if (type == 'answered_elsewhere') {
+      // Never terminate the active call on the very device that accepted it.
+      _handleEndSignal(
+        {
+          'callId': data['call_id'],
+          'roomName': data['room_name'],
+        },
+        endActiveCall: false,
+      );
     }
   }
 
@@ -360,17 +371,15 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           event: 'end',
           callback: (raw) {
             final p = CallService.unwrapBroadcastPayload(raw);
-            _handleEndSignal(p);
-            ctrl.onPeerEnded(
-              p['roomName'] as String?,
-              p['reason'] as String?,
-            );
+            _handleEndSignal(p, endActiveCall: true);
           },
         )
         .onBroadcast(
           event: 'answered_elsewhere',
-          callback: (raw) =>
-              _handleEndSignal(CallService.unwrapBroadcastPayload(raw)),
+          callback: (raw) => _handleEndSignal(
+            CallService.unwrapBroadcastPayload(raw),
+            endActiveCall: false,
+          ),
         );
 
     _channel = channel;
@@ -498,18 +507,29 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     });
   }
 
-  void _handleEndSignal(Map<String, dynamic> payload) {
+  void _handleEndSignal(
+    Map<String, dynamic> payload, {
+    required bool endActiveCall,
+  }) {
     final roomName = payload['roomName'] as String?;
     final callId = payload['callId'] as String?;
     final reason = payload['reason'] as String?;
+    final ctrl = CallController.instance;
+    final matchesActive = ctrl.hasActiveCall &&
+        (roomName == null || roomName.isEmpty || roomName == ctrl.roomName);
+
+    // CRITICAL FIX: `answered_elsewhere` is sent to the accepting user's own
+    // account to dismiss ringing on OTHER devices. It MUST NEVER hang up or
+    // dismiss CallKit on the device that actually accepted the call!
+    if (!endActiveCall && matchesActive) {
+      return;
+    }
+
     if (callId != null && callId.isNotEmpty) {
       CallService.dismissCallKit(callId, suppressDeclineEvent: true);
     }
-    if (CallController.instance.hasActiveCall &&
-        (roomName == null ||
-            roomName.isEmpty ||
-            roomName == CallController.instance.roomName)) {
-      CallController.instance.onPeerEnded(roomName, reason);
+    if (endActiveCall && matchesActive) {
+      ctrl.onPeerEnded(roomName, reason);
     }
     if (_incomingRoomName == null) return;
     if (roomName != null &&

@@ -51,7 +51,9 @@ Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
       type == 'cancel_call' ||
       type == 'answered_elsewhere') {
     final callId = data['call_id'] as String?;
-    await CallService.dismissCallKit(callId);
+    if (callId != null && callId.isNotEmpty) {
+      await CallService.dismissCallKit(callId, suppressDeclineEvent: true);
+    }
   }
 }
 
