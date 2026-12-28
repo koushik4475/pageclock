@@ -315,6 +315,7 @@ class CallService {
   }
 
   static final Set<String> _suppressedDeclineIds = {};
+  static final Set<String> _suppressedEndIds = {};
 
   static void suppressNextDecline(String? callId) {
     if (callId == null || callId.isEmpty) return;
@@ -326,6 +327,18 @@ class CallService {
 
   static bool consumeSuppressedDecline(String callId) {
     return _suppressedDeclineIds.remove(callId);
+  }
+
+  static void suppressNextEnd(String? callId) {
+    if (callId == null || callId.isEmpty) return;
+    _suppressedEndIds.add(callId);
+    if (_suppressedEndIds.length > 50) {
+      _suppressedEndIds.remove(_suppressedEndIds.first);
+    }
+  }
+
+  static bool consumeSuppressedEnd(String callId) {
+    return _suppressedEndIds.remove(callId);
   }
 
   /// Starts the persistent Android ongoing call notification + `phoneCall |
@@ -396,11 +409,15 @@ class CallService {
   static Future<void> dismissCallKit(
     String? callId, {
     bool suppressDeclineEvent = true,
+    bool suppressEndEvent = false,
     String? roomName,
   }) async {
     if (!isAndroid) return;
     if (suppressDeclineEvent) {
       suppressNextDecline(callId);
+    }
+    if (suppressEndEvent) {
+      suppressNextEnd(callId);
     }
     try {
       await hideCallKitPopup(callId, roomName: roomName);
@@ -412,6 +429,7 @@ class CallService {
           final extra = call.extra;
           if (extra != null && (extra['roomName'] as String?) == roomName) {
             if (suppressDeclineEvent) suppressNextDecline(call.id);
+            if (suppressEndEvent) suppressNextEnd(call.id);
             await FlutterCallkitIncoming.endCall(call.id);
           }
         }

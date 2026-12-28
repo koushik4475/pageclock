@@ -149,10 +149,10 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           final sameInAppRing = _incomingRoomName != null &&
               (_incomingCallId == callKitParams.id ||
                   (roomName.isNotEmpty && _incomingRoomName == roomName));
-          final sameActiveCall = ctrl.hasActiveCall &&
-              (ctrl.callId == callKitParams.id ||
-                  (roomName.isNotEmpty && ctrl.roomName == roomName));
-          if (sameInAppRing || sameActiveCall) {
+          // Do NOT call hideCallKitPopup() for an active accepted call — incoming
+          // and ongoing notifications share `callId.hashCode()` in CallKit, so
+          // canceling would wipe out the persistent ongoing call notification!
+          if (sameInAppRing && !ctrl.hasActiveCall) {
             CallService.hideCallKitPopup(callKitParams.id, roomName: roomName);
           }
         case CallEventActionCallAccept(:final callKitParams):
@@ -176,6 +176,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
             );
           }
         case CallEventActionCallEnded(:final callKitParams):
+          if (CallService.consumeSuppressedEnd(callKitParams.id)) {
+            break;
+          }
           final extra = callKitParams.extra ?? const <String, dynamic>{};
           final roomName = (extra['roomName'] as String?) ?? '';
           if (_incomingCallId == callKitParams.id) {
@@ -291,11 +294,11 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     _handledCallIds.add(callId);
     _handledCallIds.add(roomName);
     _stopRingingUi(dismissCallKit: false);
-    // CRITICAL: Do NOT call dismissCallKit/endCall here! Calling endCall()
-    // stops CallkitNotificationService — killing the persistent ongoing-call
-    // notification and microphone foreground service on locked phones!
-    // hideCallKitPopup clears only the incoming Accept/Decline banner/ringtone.
-    await CallService.hideCallKitPopup(callId, roomName: roomName);
+    // CRITICAL: Do NOT call dismissCallKit() OR hideCallKitPopup() here!
+    // In flutter_callkit_incoming 3.1.6, incoming and ongoing notifications
+    // share `callId.hashCode()`. ACTION_CALL_ACCEPT already clears the
+    // incoming banner and posts the persistent ongoing call notification +
+    // phoneCall/microphone foreground service inside CallkitNotificationService.
 
     try {
       await ctrl.startOrJoinCall(
@@ -668,6 +671,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
       await CallService.dismissCallKit(
         callId,
         suppressDeclineEvent: true,
+        suppressEndEvent: true,
         roomName: roomName,
       );
     }

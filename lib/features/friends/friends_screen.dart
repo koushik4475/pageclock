@@ -2899,6 +2899,109 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     );
   }
 
+  void _confirmClearChat() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Clear chat with ${widget.name}?'),
+        content: Text(
+          'This removes all messages from your view only. ${widget.name} will still keep their copy.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _clearChat();
+            },
+            child: const Text('Clear chat'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _clearChat() async {
+    final me = Supabase.instance.client.auth.currentUser?.id;
+    if (me == null) return;
+
+    final prevCached = List<Map<String, dynamic>>.from(_cachedMessages);
+    final prevOptimistic = List<Map<String, dynamic>>.from(_optimisticMessages);
+    final prevHidden = Set<String>.from(_hiddenIds);
+    final idsToHide = <String>{
+      for (final m in _cachedMessages)
+        if (m['id']?.toString().isNotEmpty ?? false) m['id'].toString(),
+    };
+
+    setState(() {
+      _hiddenIds.addAll(idsToHide);
+      _cachedMessages = [];
+      _optimisticMessages.clear();
+      _editingMessageId = null;
+      _editingOriginalBody = null;
+      pendingBody = null;
+      pendingId = null;
+      input.clear();
+    });
+
+    try {
+      try {
+        await Supabase.instance.client.rpc(
+          'friend_chat_clear_thread',
+          params: {'other': widget.friendId},
+        );
+      } catch (_) {
+        // Fallback before migration 0021 is applied: hide visible rows directly
+        // via friend_chat_hidden (already live from 0020).
+        if (idsToHide.isNotEmpty) {
+          await Supabase.instance.client.from('friend_chat_hidden').upsert(
+                [
+                  for (final id in idsToHide)
+                    {'user_id': me, 'message_id': id},
+                ],
+                onConflict: 'user_id,message_id',
+                ignoreDuplicates: true,
+              );
+        }
+      }
+      await _unreadNotifier?.markRead(widget.friendId);
+      await _unreadNotifier?.refreshFromServer();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Chat cleared'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _cachedMessages = prevCached;
+          _optimisticMessages
+            ..clear()
+            ..addAll(prevOptimistic);
+          _hiddenIds
+            ..clear()
+            ..addAll(prevHidden);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not clear chat. Please try again.'),
+          ),
+        );
+      }
+    }
+  }
+
   void _showDeleteChoices(Map<String, dynamic> m, bool mine) {
     final id = m['id']?.toString() ?? '';
     final canUnsend = mine && _canUnsend(m);
@@ -3175,21 +3278,62 @@ class _FriendChatScreenState extends State<FriendChatScreen>
             ),
             icon: const Icon(Icons.call_rounded),
           ),
-          IconButton(
-            tooltip: 'Refresh messages',
-            onPressed: () {
-              final uid = Supabase.instance.client.auth.currentUser?.id;
-              if (uid != null) {
-                setState(() => _initialLoading = _cachedMessages.isEmpty);
-                _fetchMessages(uid, friendThreadId(uid, widget.friendId));
+          PopupMenuButton<String>(
+            tooltip: 'More options',
+            icon: const Icon(Icons.more_vert_rounded),
+            onSelected: (value) {
+              if (value == 'refresh') {
+                final uid = Supabase.instance.client.auth.currentUser?.id;
+                if (uid != null) {
+                  setState(() => _initialLoading = _cachedMessages.isEmpty);
+                  _fetchMessages(uid, friendThreadId(uid, widget.friendId));
+                }
+              } else if (value == 'profile') {
+                openFriendProfile(context, widget.friendId);
+              } else if (value == 'clear') {
+                _confirmClearChat();
               }
             },
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-          IconButton(
-            tooltip: 'View profile',
-            onPressed: () => openFriendProfile(context, widget.friendId),
-            icon: const Icon(Icons.info_outline_rounded),
+            itemBuilder: (ctx) => [
+              const PopupMenuItem<String>(
+                value: 'refresh',
+                child: Row(
+                  children: [
+                    Icon(Icons.refresh_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('Refresh messages'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem<String>(
+                value: 'profile',
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('View profile'),
+                  ],
+                ),
+              ),
+              const PopupMenuDivider(),
+              PopupMenuItem<String>(
+                value: 'clear',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.delete_sweep_rounded,
+                      size: 19,
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Clear chat',
+                      style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),

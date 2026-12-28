@@ -756,6 +756,7 @@ class CallController extends ChangeNotifier {
 
   void restoreCallScreen() {
     if (!hasActiveCall || isScreenVisible) return;
+    if (_callRoute != null && (_callRoute!.isActive)) return;
     isMinimized = false;
     isScreenVisible = true;
     notifyListeners();
