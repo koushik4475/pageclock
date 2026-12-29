@@ -15,5 +15,6 @@ DriftSessionRepository createSessionRepository(
       : 'pageclock_user_${userId}.sqlite';
   return DriftSessionRepository(
     userId == null ? AppDatabase() : AppDatabase.forScope(databaseName),
+    isUserScope: userId != null && userId.isNotEmpty,
   );
 }

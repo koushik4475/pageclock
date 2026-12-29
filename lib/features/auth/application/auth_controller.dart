@@ -5,6 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState, AuthUser;
 import '../../../core/account/account_scope.dart';
+import '../../../core/account/user_storage_cleanup_stub.dart'
+    if (dart.library.io) '../../../core/account/user_storage_cleanup_native.dart'
+    as storage_cleanup;
 import '../../../core/cloud/auth_callback.dart';
 import '../../../core/cloud/cloud_config.dart';
 import '../../../core/engine/stopwatch_engine.dart';
@@ -29,11 +32,16 @@ final authRepositoryProvider = Provider<AuthRepository?>((ref) {
   }
 });
 
+final userStorageCleanupProvider = Provider<Future<void> Function(String)>((ref) {
+  return storage_cleanup.deleteUserStorage;
+});
+
 /// Riverpod controller managing authentication operations, OTP flows, and scope transitions.
 class AuthController extends StateNotifier<AuthState> {
   final Ref _ref;
   final AuthRepository? _authRepository;
   final SharedPreferences _prefs;
+  final Future<void> Function(String) _deleteUserStorage;
   StreamSubscription<AuthUser?>? _authSubscription;
 
   static const String otpCooldownKey = 'pageclock_otp_cooldown_deadline_ms';
@@ -44,9 +52,11 @@ class AuthController extends StateNotifier<AuthState> {
     required Ref ref,
     required AuthRepository? authRepository,
     required SharedPreferences prefs,
+    required Future<void> Function(String) deleteUserStorage,
   })  : _ref = ref,
         _authRepository = authRepository,
         _prefs = prefs,
+        _deleteUserStorage = deleteUserStorage,
         super(const AuthState.unauthenticated()) {
     _init();
   }
@@ -57,7 +67,13 @@ class AuthController extends StateNotifier<AuthState> {
     final now = DateTime.now().millisecondsSinceEpoch;
 
     if (currentUser != null) {
-      state = AuthState.authenticated(currentUser);
+      final scope = _ref.read(accountScopeProvider);
+      if (scope.userId == currentUser.id) {
+        state = AuthState.authenticated(currentUser);
+      } else {
+        state = const AuthState.loading();
+        unawaited(_restoreAuthenticatedUser(currentUser));
+      }
     } else if (savedDeadline != null && savedDeadline > now) {
       state = AuthState.otpSent(
         email: '',
@@ -67,8 +83,10 @@ class AuthController extends StateNotifier<AuthState> {
 
     _authSubscription = _authRepository?.authStateChanges().listen((AuthUser? user) async {
       if (user != null) {
-        if (!isTimerActive()) {
-          await _activateUserScope(user.id);
+        if (!await _activateUserScope(user.id)) {
+          state = const AuthState.error(timerBlockedMessage);
+          await _authRepository.signOut();
+          return;
         }
         state = AuthState.authenticated(user);
       } else {
@@ -80,11 +98,22 @@ class AuthController extends StateNotifier<AuthState> {
     });
   }
 
+  Future<void> _restoreAuthenticatedUser(AuthUser user) async {
+    if (await _activateUserScope(user.id)) {
+      state = AuthState.authenticated(user);
+      return;
+    }
+    state = const AuthState.error(timerBlockedMessage);
+    await _authRepository?.signOut();
+  }
+
   /// Switches to an isolated account partition. On native platforms, preserve
   /// completed guest sessions in the existing import queue before opening the
   /// account-specific Drift database. Running timers are never migrated.
-  Future<void> _activateUserScope(String userId) async {
+  Future<bool> _activateUserScope(String userId) async {
     final currentScope = _ref.read(accountScopeProvider);
+    if (currentScope.isUser && currentScope.userId == userId) return true;
+    if (isTimerActive()) return false;
     if (currentScope.isGuest && !kIsWeb) {
       final localRepository = _ref.read(sessionRepositoryProvider);
       final sessions = await localRepository.getAllSessions();
@@ -101,7 +130,9 @@ class AuthController extends StateNotifier<AuthState> {
         await _prefs.remove(AccountScope.guestSessionsKey);
       }
     }
+    if (isTimerActive()) return false;
     await _ref.read(accountScopeProvider.notifier).setUser(userId);
+    return true;
   }
 
   /// Evaluates whether the stopwatch is currently active (running or paused).
@@ -176,7 +207,11 @@ class AuthController extends StateNotifier<AuthState> {
 
       if (user != null) {
         await _prefs.remove(otpCooldownKey);
-        await _activateUserScope(user.id);
+        if (!await _activateUserScope(user.id)) {
+          await _authRepository.signOut();
+          state = const AuthState.error(timerBlockedMessage);
+          return false;
+        }
         AuthCallbackSanitizer.cleanQueryParams();
         state = AuthState.authenticated(user);
         return true;
@@ -257,6 +292,7 @@ class AuthController extends StateNotifier<AuthState> {
       } catch (_) {}
       final deleted = await _authRepository?.deleteAccount() ?? false;
       if (deleted) {
+        if (!kIsWeb) await _deleteUserStorage(currentUser.id);
         // Wipe local user partition, subjects, and sync metadata
         await _prefs.remove(AccountScope.userSessionsKey(currentUser.id));
         await _prefs.remove(AccountScope.userSubjectsKey(currentUser.id));
@@ -307,9 +343,11 @@ final authControllerProvider =
     StateNotifierProvider<AuthController, AuthState>((ref) {
   final repo = ref.watch(authRepositoryProvider);
   final prefs = ref.watch(sharedPreferencesProvider);
+  final deleteUserStorage = ref.watch(userStorageCleanupProvider);
   return AuthController(
     ref: ref,
     authRepository: repo,
     prefs: prefs,
+    deleteUserStorage: deleteUserStorage,
   );
 });

@@ -95,4 +95,28 @@ void main() {
     final row = (await repository.allForSync()).single;
     expect(row.deletedAt, 5000);
   });
+
+  test('clearing a user scope preserves sync tombstones and scrubs notes', () async {
+    final userRepository = DriftSessionRepository(database, isUserScope: true);
+    await userRepository.saveSession(session(updatedAt: 1000, note: 'Private note'));
+
+    await userRepository.hardDeleteAll();
+
+    final rows = await userRepository.allForSync();
+    expect(rows, hasLength(1));
+    expect(rows.single.deletedAt, isNotNull);
+    expect(rows.single.updatedAt, greaterThan(1000));
+    expect(rows.single.note, isNull);
+    expect(await userRepository.getAllSessions(), isEmpty);
+  });
+
+  test('soft deletion clears the private note from its tombstone', () async {
+    await repository.saveSession(session(updatedAt: 1000, note: 'Private note'));
+
+    await repository.softDeleteSession('sync-session-1');
+
+    final row = (await repository.allForSync()).single;
+    expect(row.deletedAt, isNotNull);
+    expect(row.note, isNull);
+  });
 }

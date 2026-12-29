@@ -111,6 +111,19 @@ void main() {
       },
     );
 
+    test('clearAll removes the persisted subject partition', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final repository = WebSubjectRepository(prefs, storageKey: 'subjects_guest');
+      await repository.saveSubject(subject('one', 'Reading'));
+      await repository.saveSubject(subject('two', 'Coding'));
+
+      await repository.clearAll();
+
+      expect(await repository.getAllSubjects(), isEmpty);
+      expect(prefs.getString('subjects_guest'), isNull);
+      await repository.dispose();
+    });
+
     test('watch stream does not miss writes after its initial snapshot', () async {
       final prefs = await SharedPreferences.getInstance();
       final repository = WebSubjectRepository(

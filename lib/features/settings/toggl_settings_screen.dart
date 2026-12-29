@@ -1128,10 +1128,12 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
           runningTimerNotification: true,
         ),
       );
+      if (!mounted) return;
       await NotificationService.syncTimer(
         ref.read(stopwatchProvider),
         ref.read(settingsProvider),
       );
+      if (!mounted) return;
       await NotificationService.scheduleDailyReminder(ref.read(settingsProvider));
     } else {
       await ref.read(settingsProvider.notifier).update(
@@ -1162,6 +1164,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
         (s) => s.copyWith(runningTimerNotification: enabled),
       );
     }
+    if (!mounted) return;
     await NotificationService.syncTimer(
       ref.read(stopwatchProvider),
       ref.read(settingsProvider),
@@ -1182,9 +1185,11 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
         (s) => s.copyWith(notificationsEnabled: true),
       );
     }
+    if (!mounted) return;
     await ref.read(settingsProvider.notifier).update(
       (s) => s.copyWith(smartDailyReminder: enabled),
     );
+    if (!mounted) return;
     await NotificationService.scheduleDailyReminder(ref.read(settingsProvider));
   }
 
@@ -1199,13 +1204,14 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
         minute: settings.dailyReminderMinute,
       ),
     );
-    if (selected == null) return;
+    if (selected == null || !mounted) return;
     await ref.read(settingsProvider.notifier).update(
       (s) => s.copyWith(
         dailyReminderHour: selected.hour,
         dailyReminderMinute: selected.minute,
       ),
     );
+    if (!mounted) return;
     await NotificationService.scheduleDailyReminder(ref.read(settingsProvider));
   }
 
@@ -1765,6 +1771,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
 
     await ref.read(stopwatchEngineProvider.notifier).cancel();
     await ref.read(sessionRepositoryProvider).hardDeleteAll();
+    await ref.read(subjectRepositoryProvider).clearAll();
     await ref.read(settingsProvider.notifier).resetToDefaults();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2269,7 +2276,8 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Long break after:'),
+                const Expanded(child: Text('Long break after:')),
+                const SizedBox(width: 8),
                 DropdownButton<int>(
                   value: _longBreakInterval,
                   items: List.generate(9, (index) => index + 2)

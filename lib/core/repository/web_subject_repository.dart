@@ -185,6 +185,20 @@ class WebSubjectRepository implements SubjectRepository {
   }
 
   @override
+  Future<void> clearAll() async {
+    await _prefs.reload();
+    if (_prefs.containsKey(storageKey)) {
+      final removed = await _prefs.remove(storageKey);
+      if (!removed) {
+        throw StateError('Browser storage rejected the subject reset.');
+      }
+    }
+    _subjects.clear();
+    _storageIssue = null;
+    _changes.add(null);
+  }
+
+  @override
   Future<SubjectImportResult> importSubjects(
     Iterable<Subject> subjects,
   ) async {

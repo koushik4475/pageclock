@@ -44,7 +44,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   _ReportRange? _selectedRange(int weekStartDay, DateTime now) {
     if (_selectedFilter == 'This week') {
       final daysFromWeekStart = (now.weekday - weekStartDay + 7) % 7;
-      final startOfWeek = now.subtract(Duration(days: daysFromWeekStart));
+      final startOfWeek = DateTime(
+        now.year,
+        now.month,
+        now.day - daysFromWeekStart,
+      );
       return _ReportRange(
         start: DateTime(startOfWeek.year, startOfWeek.month, startOfWeek.day),
         end: now,
@@ -206,7 +210,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 final settings = ref.read(settingsProvider).toJson();
                 final isCloud = kIsWeb && ref.read(accountScopeProvider).isUser;
                 await SessionPdfService.printOrSharePdf(
-                  widget.sessions,
+                  filteredSessions,
                   settingsSnapshot: settings,
                   isCloudSync: isCloud,
                 );
@@ -218,7 +222,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Export failed: $e'), backgroundColor: Colors.red),
+                    SnackBar(
+                      content: Text(
+                        'Export failed: $e',
+                        style: TextStyle(color: colorScheme.onError),
+                      ),
+                      backgroundColor: colorScheme.error,
+                    ),
                   );
                 }
               }

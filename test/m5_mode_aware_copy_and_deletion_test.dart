@@ -207,6 +207,7 @@ void main() {
           sharedPreferencesProvider.overrideWithValue(prefs),
           sessionRepositoryProvider.overrideWithValue(InMemorySessionRepository()),
           authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          userStorageCleanupProvider.overrideWithValue((_) async {}),
         ],
       );
 
@@ -236,6 +237,7 @@ void main() {
           sharedPreferencesProvider.overrideWithValue(prefs),
           sessionRepositoryProvider.overrideWithValue(InMemorySessionRepository()),
           authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          userStorageCleanupProvider.overrideWithValue((_) async {}),
         ],
       );
 

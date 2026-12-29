@@ -31,6 +31,9 @@ abstract class SubjectRepository {
 
   Future<void> setArchived(String id, bool archived);
 
+  /// Removes every subject from this local account partition.
+  Future<void> clearAll();
+
   /// Adds missing backup subjects without overwriting local records.
   /// Existing IDs and conflicting active names are reported as skipped.
   Future<SubjectImportResult> importSubjects(Iterable<Subject> subjects);
@@ -151,6 +154,13 @@ class InMemorySubjectRepository implements SubjectRepository {
     final updated = existing.copyWith(archived: archived);
     ensureUniqueActiveSubjectName(updated, _subjects.values);
     _subjects[id] = updated;
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> clearAll() async {
+    if (_subjects.isEmpty) return;
+    _subjects.clear();
     _changes.add(null);
   }
 

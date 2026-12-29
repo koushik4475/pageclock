@@ -75,6 +75,7 @@ void main() {
           sharedPreferencesProvider.overrideWithValue(prefs),
           sessionRepositoryProvider.overrideWithValue(InMemorySessionRepository()),
           authRepositoryProvider.overrideWithValue(mockAuth),
+          userStorageCleanupProvider.overrideWithValue((_) async {}),
         ],
       );
     });

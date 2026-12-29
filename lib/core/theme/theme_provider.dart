@@ -318,30 +318,52 @@ ThemeData appThemeDataFor(AppThemeId id) {
       ? ColorScheme.dark(
           primary: palette.primary,
           onPrimary: palette.onPrimary,
+          primaryContainer: Color.lerp(palette.surface, palette.primary, 0.22)!,
+          onPrimaryContainer: palette.text,
           secondary: palette.secondary,
           onSecondary: _contrastOn(palette.secondary),
           tertiary: palette.tertiary,
           onTertiary: _contrastOn(palette.tertiary),
           surface: palette.surface,
+          surfaceContainerLow:
+              Color.lerp(palette.background, palette.surface, 0.55)!,
+          surfaceContainerHigh:
+              Color.lerp(palette.surface, Colors.white, 0.05)!,
+          surfaceContainerHighest:
+              Color.lerp(palette.surface, Colors.white, 0.10)!,
           onSurface: palette.text,
           onSurfaceVariant: palette.textMuted,
           outline: palette.outline,
+          outlineVariant: palette.outline.withValues(alpha: 0.45),
           error: const Color(0xFFFF6B6B),
           onError: const Color(0xFF2B1010),
+          errorContainer: const Color(0xFF5C1A1A),
+          onErrorContainer: const Color(0xFFFFDAD6),
         )
       : ColorScheme.light(
           primary: palette.primary,
           onPrimary: palette.onPrimary,
+          primaryContainer: Color.lerp(palette.surface, palette.primary, 0.14)!,
+          onPrimaryContainer: palette.text,
           secondary: palette.secondary,
           onSecondary: _contrastOn(palette.secondary),
           tertiary: palette.tertiary,
           onTertiary: _contrastOn(palette.tertiary),
           surface: palette.surface,
+          surfaceContainerLow:
+              Color.lerp(palette.surface, palette.background, 0.65)!,
+          surfaceContainerHigh:
+              Color.lerp(palette.surface, palette.outline, 0.14)!,
+          surfaceContainerHighest:
+              Color.lerp(palette.surface, palette.outline, 0.28)!,
           onSurface: palette.text,
           onSurfaceVariant: palette.textMuted,
           outline: palette.outline,
+          outlineVariant: palette.outline.withValues(alpha: 0.5),
           error: const Color(0xFFB42318),
           onError: Colors.white,
+          errorContainer: const Color(0xFFFEE4E2),
+          onErrorContainer: const Color(0xFF7A271A),
         );
 
   final textTheme = TextTheme(

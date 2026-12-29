@@ -408,6 +408,8 @@ jobs:
           LATEST_SHA_URL: ${{ steps.release_preflight.outputs.latest_sha_url }}
           LATEST_APK_NAME: ${{ steps.release_preflight.outputs.latest_apk_name }}
           LATEST_APK_DIGEST: ${{ steps.release_preflight.outputs.latest_apk_digest }}
+          EXPECTED_VERSION_NAME: ${{ steps.release_preflight.outputs.version_name }}
+          EXPECTED_BUILD_NUMBER: ${{ steps.release_preflight.outputs.build_number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -437,6 +439,17 @@ jobs:
           AAPT="$BUILD_TOOLS_DIR/aapt"
           if [[ ! -x "$APKSIGNER" || ! -x "$AAPT" ]]; then
             echo "::error::Android SDK signature/package inspection tools are unavailable."
+            exit 1
+          fi
+          CURRENT_PACKAGE_META="$("$AAPT" dump badging "$APK" | head -n 1)"
+          CURRENT_APP_ID="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$CURRENT_PACKAGE_META")"
+          CURRENT_VERSION_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$CURRENT_PACKAGE_META")"
+          CURRENT_VERSION_CODE="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$CURRENT_PACKAGE_META")"
+          if [[ "$CURRENT_APP_ID" != "com.example.pageclock" || \
+                "$CURRENT_VERSION_NAME" != "$EXPECTED_VERSION_NAME" || \
+                "$CURRENT_VERSION_CODE" != "$EXPECTED_BUILD_NUMBER" ]]; then
+            echo "::error::Candidate APK metadata does not match the release tag or expected application ID."
+            echo "::error::Found app=$CURRENT_APP_ID version=$CURRENT_VERSION_NAME build=$CURRENT_VERSION_CODE; expected app=com.example.pageclock version=$EXPECTED_VERSION_NAME build=$EXPECTED_BUILD_NUMBER."
             exit 1
           fi
           if ! "$APKSIGNER" verify --print-certs "$PREVIOUS_APK" > "$RUNNER_TEMP/previous-signature.txt" 2>&1; then

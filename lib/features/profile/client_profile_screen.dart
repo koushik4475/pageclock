@@ -966,10 +966,10 @@ class _AchievementRow extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   'LEVEL ${data.level}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w900,
-                    color: Colors.white,
+                    color: data.iconColor,
                     letterSpacing: 0.4,
                   ),
                 ),

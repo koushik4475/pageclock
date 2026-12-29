@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/engine/stopwatch_engine.dart';
 import '../../../core/repository/session_repository.dart';
+import '../../../core/repository/subject_repository.dart';
 import '../../../core/services/export_service.dart';
 import '../../../core/settings/app_settings.dart';
 import '../../../core/sync/sync_coordinator.dart';
@@ -369,11 +370,15 @@ class _OtpVerificationDialogState
     if (mounted) {
       setState(() => _isVerifying = false);
       if (success) {
+        final coordinator = ref.read(syncCoordinatorProvider.notifier);
+        final rootNavigator = Navigator.of(context, rootNavigator: true);
+        final overlayContext = rootNavigator.overlay?.context;
         Navigator.of(context).pop();
         // Check if guest import is prompted
-        final coordinator = ref.read(syncCoordinatorProvider.notifier);
-        if (coordinator.shouldPromptGuestImport()) {
-          final choice = await showGuestImportDialog(context);
+        if (coordinator.shouldPromptGuestImport() &&
+            overlayContext != null &&
+            overlayContext.mounted) {
+          final choice = await showGuestImportDialog(overlayContext);
           if (choice != null) {
             await coordinator.handleGuestImport(choice);
           }
@@ -482,8 +487,11 @@ class _OtpVerificationDialogState
               ),
             ],
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
@@ -648,16 +656,27 @@ class AccountMenuDialog extends ConsumerWidget {
               onTap: () async {
                 try {
                   final sessions = await ref.read(sessionRepositoryProvider).getAllSessions();
+                  final subjectRepository = ref.read(subjectRepositoryProvider);
+                  final storageIssue = subjectRepository.storageIssue;
+                  if (storageIssue != null) {
+                    throw StateError(
+                      'Subject backup was not created because local subject data could not be read safely: $storageIssue',
+                    );
+                  }
+                  final subjects = await subjectRepository.getAllSubjects(
+                    includeArchived: true,
+                  );
                   final settingsJson = ref.read(settingsProvider).toJson();
                   final jsonStr = SessionExportService.exportJsonBackupV2(
                     sessions: sessions,
                     settings: settingsJson,
+                    subjects: subjects.map((subject) => subject.toMap()).toList(),
                   );
                   await Clipboard.setData(ClipboardData(text: jsonStr));
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('JSON v2 Backup with ${sessions.length} sessions copied to clipboard.'),
+                        content: Text('JSON v2 Backup with ${sessions.length} sessions and ${subjects.length} subjects copied to clipboard.'),
                         behavior: SnackBarBehavior.floating,
                       ),
                     );
@@ -764,23 +783,27 @@ class AccountMenuDialog extends ConsumerWidget {
                 );
 
                 if (confirmed == true && context.mounted) {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final errorColor = theme.colorScheme.error;
+                  final onErrorColor = theme.colorScheme.onError;
                   Navigator.of(context).pop();
                   final success = await auth.deleteAccount();
-                  if (context.mounted) {
-                    if (success) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Your account and all cloud data have been permanently deleted.'),
+                  if (success) {
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text('Your account and all cloud data have been permanently deleted.'),
+                      ),
+                    );
+                  } else {
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Could not delete account. Please check your connection and try again.',
+                          style: TextStyle(color: onErrorColor),
                         ),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Could not delete account. Please check your connection and try again.'),
-                          backgroundColor: theme.colorScheme.error,
-                        ),
-                      );
-                    }
+                        backgroundColor: errorColor,
+                      ),
+                    );
                   }
                 }
               },

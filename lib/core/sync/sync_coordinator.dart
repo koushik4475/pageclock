@@ -6,8 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../account/account_scope.dart';
 import '../models/reading_session.dart';
+import '../models/subject.dart';
 import '../repository/session_repository.dart';
 import '../repository/web_session_repository.dart';
+import '../repository/subject_repository.dart';
 import 'cloud_sync_session_repository.dart';
 import '../settings/app_settings.dart';
 import 'cloud_session_data_source.dart';
@@ -29,6 +31,7 @@ class SyncCoordinator extends StateNotifier<SyncState> {
   final SharedPreferences _prefs;
   final CloudSyncSessionRepository _repository;
   final CloudSessionDataSource _dataSource;
+  final SubjectRepository? _subjects;
   final String _userId;
   final SyncMeta _syncMeta;
 
@@ -72,11 +75,13 @@ class SyncCoordinator extends StateNotifier<SyncState> {
     required CloudSyncSessionRepository repository,
     required CloudSessionDataSource dataSource,
     required String userId,
+    SubjectRepository? subjects,
     SyncMeta? syncMeta,
     bool autoSync = true,
   })  : _prefs = prefs,
         _repository = repository,
         _dataSource = dataSource,
+        _subjects = subjects,
         _userId = userId,
         _syncMeta = syncMeta ?? SyncMeta.load(prefs, userId),
         super(const SyncState.localOnly()) {
@@ -290,43 +295,70 @@ class SyncCoordinator extends StateNotifier<SyncState> {
 
   /// Executes user's guest history import choice.
   Future<void> handleGuestImport(GuestImportChoice choice) async {
-    _syncMeta.importChoice = choice;
-    await _syncMeta.save(_prefs);
-
     if (choice == GuestImportChoice.merge) {
       final guestRaw = _prefs.getString(AccountScope.guestSessionsKey);
-      if (guestRaw != null && guestRaw.isNotEmpty) {
-        try {
-          final list = json.decode(guestRaw) as List<dynamic>;
-          final completedGuest = <ReadingSession>[];
-          for (final item in list) {
-            final s = ReadingSession.fromMap(
-              Map<String, dynamic>.from(item as Map),
-            );
-            // Copy completed sessions only; never copy running timers
-            if (s.endedAtUtc != null) {
-              completedGuest.add(s);
+      final guestSubjectsRaw = _prefs.getString(AccountScope.guestSubjectsKey);
+      final subjectIdMap = <String, String>{};
+      if (guestSubjectsRaw != null && guestSubjectsRaw.isNotEmpty) {
+        final decodedSubjects = json.decode(guestSubjectsRaw) as List<dynamic>;
+        final guestSubjects = decodedSubjects
+            .map((item) => Subject.fromMap(Map<String, dynamic>.from(item as Map)))
+            .toList();
+        final subjects = _subjects;
+        if (subjects != null) {
+          await subjects.importSubjects(guestSubjects);
+          final available = await subjects.getAllSubjects(includeArchived: true);
+          for (final guestSubject in guestSubjects) {
+            final exact = available.where((subject) => subject.id == guestSubject.id);
+            final matchesByName = available.where((subject) =>
+                subject.name.trim().toLowerCase() ==
+                guestSubject.name.trim().toLowerCase());
+            final matches = exact.isNotEmpty ? exact : matchesByName;
+            if (matches.isNotEmpty) {
+              subjectIdMap[guestSubject.id] = matches.first.id;
             }
           }
-
-          if (completedGuest.isNotEmpty) {
-            await _repository.applyRemote(completedGuest);
-            // Record in guest import log for audit/idempotence
-            final importLogRaw =
-                _prefs.getString(AccountScope.guestImportLogKey) ?? '[]';
-            final importLog = List<String>.from(json.decode(importLogRaw) as List);
-            if (!importLog.contains(_userId)) {
-              importLog.add(_userId);
-              await _prefs.setString(
-                AccountScope.guestImportLogKey,
-                json.encode(importLog),
-              );
-            }
-          }
-        } catch (e) {
-          debugPrint('[SyncCoordinator] Error importing guest sessions: $e');
         }
       }
+      if (guestRaw != null && guestRaw.isNotEmpty) {
+        final list = json.decode(guestRaw) as List<dynamic>;
+        final completedGuest = <ReadingSession>[];
+        for (final item in list) {
+          final session = ReadingSession.fromMap(
+            Map<String, dynamic>.from(item as Map),
+          );
+          // Copy completed sessions only; never copy running timers.
+          if (session.endedAtUtc != null) {
+            final mappedId = subjectIdMap[session.subjectId];
+            completedGuest.add(
+              mappedId == null ? session : session.copyWith(subjectId: mappedId),
+            );
+          }
+        }
+
+        if (completedGuest.isNotEmpty) {
+          await _repository.applyRemote(completedGuest);
+          // Record only after the local merge succeeds. Retrying is safe
+          // because session merge is idempotent by stable session ID.
+          final importLogRaw =
+              _prefs.getString(AccountScope.guestImportLogKey) ?? '[]';
+          final importLog = List<String>.from(json.decode(importLogRaw) as List);
+          if (!importLog.contains(_userId)) {
+            importLog.add(_userId);
+            final saved = await _prefs.setString(
+              AccountScope.guestImportLogKey,
+              json.encode(importLog),
+            );
+            if (!saved) throw StateError('Could not save guest import receipt.');
+          }
+        }
+      }
+    }
+
+    _syncMeta.importChoice = choice;
+    if (!await _syncMeta.save(_prefs)) {
+      _syncMeta.importChoice = null;
+      throw StateError('Could not save the guest history import choice.');
     }
 
     // Trigger sync cycle to push imported history or pull cloud history
@@ -348,6 +380,7 @@ final syncCoordinatorProvider =
   final scope = ref.watch(accountScopeProvider);
   final prefs = ref.watch(sharedPreferencesProvider);
   final repo = ref.watch(sessionRepositoryProvider);
+  final subjects = ref.watch(subjectRepositoryProvider);
 
   if (scope.isGuest || !scope.isUser) {
     // When in guest scope, coordinator is inactive and reports local-only state
@@ -363,6 +396,7 @@ final syncCoordinatorProvider =
     repository: syncRepo,
     dataSource: dataSource,
     userId: scope.userId!,
+    subjects: subjects,
   );
 });
 
