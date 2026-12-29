@@ -10,6 +10,7 @@ import '../../core/services/notification_service.dart';
 import '../../core/services/push_token_service.dart';
 import '../../core/settings/app_settings.dart';
 import '../calls/call_controller.dart';
+import 'chat_theme.dart';
 import 'friend_unread_provider.dart';
 
 /// Listens for incoming friend chat messages and friend requests and raises a
@@ -293,6 +294,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (_activeFriendId() == sender) return;
     if (CallController.instance.hasActiveCall) return;
     if (!_notificationsEnabled()) return;
+    if (await ChatLocalPreferences.isFriendMuted(sender)) return;
     if (_isAndroid && !_appResumed) return;
 
     final friendName = await _lookupDisplayName(sender, 'a friend');
