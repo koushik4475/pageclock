@@ -276,7 +276,12 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
               controller: _scrollController,
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: LayoutBuilder(
-                builder: (context, constraints) => SizedBox(
+                builder: (context, constraints) {
+                  final laneAreaWidth =
+                      (constraints.maxWidth - 88.0)
+                          .clamp(0.0, constraints.maxWidth)
+                          .toDouble();
+                  return SizedBox(
                   height: 24 * 60.0, // 60 pixels per hour
                   child: Stack(
                     children: [
@@ -318,10 +323,6 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     }),
 
                     // Session Time Blocks (split at selected-day boundaries)
-                    final laneAreaWidth =
-                        (constraints.maxWidth - 88.0)
-                            .clamp(0.0, constraints.maxWidth)
-                            .toDouble();
                     ...daySegments.map((segment) {
                       final session = segment.session;
                       final blockColor = colorForSession(session);
@@ -403,7 +404,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     if (_selectedDay == today) _buildLiveTimeNeedle(now, colorScheme.primary),
                     ],
                   ),
-                ),
+                  );
+                },
               ),
             ),
           ),
