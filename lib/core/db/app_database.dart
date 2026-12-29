@@ -13,14 +13,56 @@ part 'app_database.g.dart';
 
 @DriftDatabase(tables: [ReadingSessions, Subjects])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection('pageclock.sqlite'));
+  static final Map<String, Set<AppDatabase>> _scopedInstances = {};
+  final String? _scopeFileName;
+  bool _isClosed = false;
+
+  AppDatabase()
+      : _scopeFileName = null,
+        super(_openConnection('pageclock.sqlite'));
 
   /// Opens a separate database for an authenticated account while preserving
   /// the existing guest database and its data.
   AppDatabase.forScope(String databaseFileName)
-      : super(_openConnection(databaseFileName));
+      : _scopeFileName = databaseFileName,
+        super(_openConnection(databaseFileName)) {
+    _scopedInstances.putIfAbsent(databaseFileName, () => <AppDatabase>{}).add(this);
+  }
 
-  AppDatabase.forTesting(QueryExecutor e) : super(e);
+  AppDatabase.forTesting(QueryExecutor e)
+      : _scopeFileName = null,
+        super(e);
+
+  @override
+  Future<void> close() async {
+    if (_isClosed) return;
+    _isClosed = true;
+    final name = _scopeFileName;
+    if (name != null) {
+      _scopedInstances[name]?.remove(this);
+      if (_scopedInstances[name]?.isEmpty ?? false) {
+        _scopedInstances.remove(name);
+      }
+    }
+    await super.close();
+  }
+
+  /// Closes all in-process connections and removes a user database and its
+  /// SQLite sidecar files after successful account deletion.
+  static Future<void> deleteScopedDatabase(String databaseFileName) async {
+    final List<AppDatabase> connections =
+        _scopedInstances[databaseFileName]?.toList() ?? <AppDatabase>[];
+    for (final database in connections) {
+      await database.close();
+    }
+    final directory = await getApplicationDocumentsDirectory();
+    final safeName = databaseFileName.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+    final path = p.join(directory.path, safeName);
+    for (final suffix in ['', '-wal', '-shm']) {
+      final file = File('$path$suffix');
+      if (await file.exists()) await file.delete();
+    }
+  }
 
   @override
   int get schemaVersion => 3;
@@ -70,8 +112,9 @@ LazyDatabase _openConnection(String databaseFileName) {
 
 class DriftSessionRepository implements SessionRepository, CloudSyncSessionRepository {
   final AppDatabase db;
+  final bool isUserScope;
 
-  DriftSessionRepository(this.db);
+  DriftSessionRepository(this.db, {this.isUserScope = false});
 
   @override
   Future<void> saveSession(ReadingSession session) async {
@@ -110,6 +153,7 @@ class DriftSessionRepository implements SessionRepository, CloudSyncSessionRepos
       ReadingSessionsCompanion(
         deletedAt: Value(now),
         updatedAt: Value(now),
+        note: const Value(null),
       ),
     );
   }
@@ -150,8 +194,31 @@ class DriftSessionRepository implements SessionRepository, CloudSyncSessionRepos
 
   @override
   Future<void> hardDeleteAll() async {
-    await db.delete(db.readingSessions).go();
+    if (!isUserScope) {
+      await db.delete(db.readingSessions).go();
+      return;
+    }
+
+    await db.transaction(() async {
+      final rows = await db.select(db.readingSessions).get();
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      for (final row in rows) {
+        final timestamp = now > row.updatedAt ? now : row.updatedAt + 1;
+        await (db.update(db.readingSessions)
+              ..where((table) => table.id.equals(row.id)))
+            .write(
+          ReadingSessionsCompanion(
+            updatedAt: Value(timestamp),
+            deletedAt: Value(timestamp),
+            note: const Value(null),
+          ),
+        );
+      }
+    });
   }
+
+  @override
+  Future<void> dispose() => db.close();
 
   /// Returns every local row, including tombstones, for account-scoped sync.
   @override

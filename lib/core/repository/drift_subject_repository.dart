@@ -93,6 +93,11 @@ class DriftSubjectRepository implements SubjectRepository {
   }
 
   @override
+  Future<void> clearAll() async {
+    await db.delete(db.subjects).go();
+  }
+
+  @override
   Future<SubjectImportResult> importSubjects(
     Iterable<Subject> subjects,
   ) async {

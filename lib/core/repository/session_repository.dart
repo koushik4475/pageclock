@@ -21,6 +21,7 @@ abstract class SessionRepository {
   Stream<ReadingSession?> watchActiveSession();
   void seedSampleData();
   Future<void> hardDeleteAll();
+  Future<void> dispose();
 }
 
 class InMemorySessionRepository implements SessionRepository {
@@ -54,7 +55,13 @@ class InMemorySessionRepository implements SessionRepository {
 
     for (int i = 0; i < dailyMinutesPattern.length; i++) {
       final daysAgo = 27 - i;
-      final sessionDate = DateTime(now.year, now.month, now.day, 19, 30).subtract(Duration(days: daysAgo));
+      final sessionDate = DateTime(
+        now.year,
+        now.month,
+        now.day - daysAgo,
+        19,
+        30,
+      );
       final durationMins = dailyMinutesPattern[i];
       final startUtc = sessionDate.toUtc().millisecondsSinceEpoch;
       final durationMs = durationMins * 60 * 1000;
@@ -144,6 +151,12 @@ class InMemorySessionRepository implements SessionRepository {
   }
 
   @override
+  Future<void> dispose() async {
+    await _controller.close();
+    await _activeController.close();
+  }
+
+  @override
   Future<ReadingSession?> getActiveSession() async {
     for (final s in _storage.values) {
       if (s.endedAtUtc == null && s.deletedAt == null) {
@@ -194,9 +207,11 @@ extension StreamConcatExtension<T> on Stream<T> {
 final sessionRepositoryProvider = Provider<SessionRepository>((ref) {
   final prefs = ref.watch(sharedPreferencesProvider);
   final scope = ref.watch(accountScopeProvider);
-  return platform.createSessionRepository(
+  final repository = platform.createSessionRepository(
     prefs,
     storageKey: scope.storageKey,
     isUser: scope.isUser,
   );
+  ref.onDispose(() => unawaited(repository.dispose()));
+  return repository;
 });

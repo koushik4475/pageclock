@@ -39,6 +39,7 @@ class CallController extends ChangeNotifier {
   EventsListener<RoomEvent>? _roomListener;
   Timer? _durationTimer;
   Timer? _ringTimeout;
+  Future<void>? _cleanupFuture;
   Timer? _reconnectTimeout;
   Timer? _ringbackTimer;
   Timer? _ringRetryTimer;
@@ -147,6 +148,9 @@ class CallController extends ChangeNotifier {
     bool acceptedFromCallKit = false,
   }) async {
     // Synchronous guard prevents rapid double-taps from creating 2 rooms.
+    if (_openingGuard) return;
+    final pendingCleanup = _cleanupFuture;
+    if (pendingCleanup != null) await pendingCleanup;
     if (_openingGuard) return;
     if (hasActiveCall) {
       if (isMinimized) {
@@ -503,6 +507,18 @@ class CallController extends ChangeNotifier {
     _ringAckReceived = true;
     _stopRingRetry();
     _stopRingback();
+    // The peer accepted, so the ringing deadline no longer applies. Keep a
+    // separate bounded connection deadline until media joins.
+    _ringTimeout?.cancel();
+    _ringTimeout = Timer(const Duration(seconds: 25), () {
+      if (!isConnected && !_disposing) {
+        _terminate(
+          message: 'Call connection timed out. Please retry.',
+          notifyPeer: true,
+          reason: 'ended',
+        );
+      }
+    });
     phase = CallPhase.connecting;
     notifyListeners();
   }
@@ -539,7 +555,7 @@ class CallController extends ChangeNotifier {
 
     _terminate(message: null, notifyPeer: true, reason: 'cancelled', popScreen: false);
     // Allow cleanup tick before re-joining the winning room.
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await (_cleanupFuture ?? Future<void>.value());
     final ctx = pageClockNavigatorKey.currentContext;
     if (ctx == null || !ctx.mounted) return;
     await startOrJoinCall(
@@ -817,7 +833,12 @@ class CallController extends ChangeNotifier {
     if (cId != null && cId.isNotEmpty) {
       unawaited(CallService.dismissCallKit(cId));
     }
-    unawaited(_cleanupRoom());
+    final listener = _roomListener;
+    _roomListener = null;
+    final room = _room;
+    _room = null;
+    _cleanupFuture = _cleanupRoom(listener, room);
+    unawaited(_cleanupFuture);
 
     if (popScreen && wasVisible) {
       final nav = pageClockNavigatorKey.currentState;
@@ -841,21 +862,20 @@ class CallController extends ChangeNotifier {
     }
   }
 
-  Future<void> _cleanupRoom() async {
+  Future<void> _cleanupRoom(
+    EventsListener<RoomEvent>? listener,
+    Room? room,
+  ) async {
     if (!kIsWeb) {
       try {
         await WakelockPlus.disable();
       } catch (_) {}
     }
-    final listener = _roomListener;
-    _roomListener = null;
     if (listener != null) {
       try {
         await listener.dispose();
       } catch (_) {}
     }
-    final room = _room;
-    _room = null;
     if (room != null) {
       try {
         await room.disconnect();

@@ -1391,7 +1391,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     final allSessions = ref.watch(sessionsStreamProvider).value ?? [];
     final now = DateTime.now();
     final todayStart = DateTime(now.year, now.month, now.day);
-    final todayEnd = todayStart.add(const Duration(days: 1));
+    final todayEnd = DateTime(
+      todayStart.year,
+      todayStart.month,
+      todayStart.day + 1,
+    );
     final todayFocusSummary = StatsEngine.calculateDailyFocusSummary(
       sessions: allSessions,
       localStart: todayStart,
@@ -1401,6 +1405,15 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     );
     final todaySessions = todayFocusSummary.completedSessions;
     final todayTotalMs = todayFocusSummary.totalMilliseconds;
+    final todayFocusedMsBySessionId = <String, int>{
+      for (final session in todaySessions)
+        session.id: StatsEngine.activeDurationInLocalRange(
+          session,
+          todayStart,
+          todayEnd,
+          nowUtcMs: now.toUtc().millisecondsSinceEpoch,
+        ),
+    };
     final taskDescription = ref.watch(focusTaskDescriptionProvider);
     final selectedProject = ref.watch(focusSelectedProjectProvider);
     final allSubjectsAsync = ref.watch(allSubjectsProvider);
@@ -2299,6 +2312,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               isDark: isDark,
               durationFormat: durationFormat,
               availableProjects: availableProjects,
+              focusedMsBySessionId: todayFocusedMsBySessionId,
             ),
           const SizedBox(height: 24),
         ],
@@ -2314,6 +2328,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     required bool isDark,
     required String durationFormat,
     required List<String> availableProjects,
+    required Map<String, int> focusedMsBySessionId,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final accent = colorScheme.primary;
@@ -2325,9 +2340,12 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       groups.putIfAbsent(key, () => []).add(session);
     }
     return groups.values.map((group) {
-      final latest = group.last;
+      final latest = group.first;
       final durationMs =
-          group.fold<int>(0, (sum, session) => sum + session.durationMs);
+          group.fold<int>(
+        0,
+        (sum, session) => sum + (focusedMsBySessionId[session.id] ?? 0),
+      );
       final description = latest.note ?? '';
       final project = latest.subjectName;
       final title = description.isEmpty ? project : description;

@@ -48,7 +48,7 @@ class DashboardScreen extends StatelessWidget {
     final todaySummary = StatsEngine.calculateDailyFocusSummary(
       sessions: sessions,
       localStart: today,
-      localEnd: today.add(const Duration(days: 1)),
+      localEnd: DateTime(today.year, today.month, today.day + 1),
       currentSession: stopwatchState.currentSession,
       nowUtcMs: now.toUtc().millisecondsSinceEpoch,
     );
@@ -64,9 +64,13 @@ class DashboardScreen extends StatelessWidget {
     );
 
     final daysFromWeekStart = (today.weekday - settings.weekStartDay + 7) % 7;
-    final weekStart = today.subtract(Duration(days: daysFromWeekStart));
+    final weekStart = DateTime(
+      today.year,
+      today.month,
+      today.day - daysFromWeekStart,
+    );
     final week = List<_DayActivity>.generate(7, (index) {
-      final date = weekStart.add(Duration(days: index));
+      final date = DateTime(weekStart.year, weekStart.month, weekStart.day + index);
       final key = DateTime(date.year, date.month, date.day);
       return _DayActivity(
         date: date,

@@ -576,7 +576,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
     if (diff.isNegative || diff.inSeconds < 60) return 'Just now';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
-    final yesterday = DateTime(now.year, now.month, now.day).subtract(const Duration(days: 1));
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
     final dtDay = DateTime(dt.year, dt.month, dt.day);
     if (dtDay == yesterday) return 'Yesterday';
     if (diff.inDays < 7) return '${diff.inDays}d ago';

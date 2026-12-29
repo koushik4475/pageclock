@@ -264,6 +264,12 @@ class WebSessionRepository
     }
   }
 
+  @override
+  Future<void> dispose() async {
+    await _allController.close();
+    await _activeController.close();
+  }
+
   // -------------------------------------------------------------
   // Sync-only & partition inspection methods
   // -------------------------------------------------------------

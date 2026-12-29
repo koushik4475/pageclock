@@ -18,6 +18,15 @@ if [[ "$TAG_ONLY_CONDITIONS" -ne 2 ]]; then
   exit 1
 fi
 
+# Keep the production signing boundary repo-wide. A second workflow can race
+# the validated publisher even if ci.yml itself is correctly gated.
+while IFS= read -r candidate; do
+  if [[ "$candidate" != "$WORKFLOW" ]] && grep -Eq 'secrets\.ANDROID_' "$candidate"; then
+    echo "Production Android signing secrets are referenced outside $WORKFLOW: $candidate" >&2
+    exit 1
+  fi
+done < <(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print)
+
 if grep -Fq "github.ref == 'refs/heads/main'" "$WORKFLOW"; then
   echo "Production jobs must not be gated to main branch pushes." >&2
   exit 1
@@ -45,5 +54,17 @@ awk '
     }
   }
 ' "$WORKFLOW"
+
+for job in android-apk publish-release; do
+  if ! awk -v job="$job" '
+    $0 == "  " job ":" { in_job=1; next }
+    /^  [A-Za-z0-9_-]+:/ && in_job { exit }
+    in_job && /^    if:/ && /github\.event_name == '\''push'\''/ && /refs\/tags\/v/ { found=1 }
+    END { exit(found ? 0 : 1) }
+  ' "$WORKFLOW"; then
+    echo "$job must be restricted to push events for v* tags." >&2
+    exit 1
+  fi
+done
 
 echo "Release workflow policy tests passed: production signing is tag-only."

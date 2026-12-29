@@ -85,4 +85,17 @@ void main() {
       }
     },
   );
+
+  test('clearAll removes active and archived subjects', () async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final repository = DriftSubjectRepository(database);
+    try {
+      await repository.saveSubject(subject('one', 'Reading'));
+      await repository.saveSubject(subject('two', 'Archived', archived: true));
+      await repository.clearAll();
+      expect(await repository.getAllSubjects(), isEmpty);
+    } finally {
+      await repository.dispose();
+    }
+  });
 }

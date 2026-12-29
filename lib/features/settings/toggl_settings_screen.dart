@@ -1771,6 +1771,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
 
     await ref.read(stopwatchEngineProvider.notifier).cancel();
     await ref.read(sessionRepositoryProvider).hardDeleteAll();
+    await ref.read(subjectRepositoryProvider).clearAll();
     await ref.read(settingsProvider.notifier).resetToDefaults();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

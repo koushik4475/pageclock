@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/engine/stopwatch_engine.dart';
 import '../../../core/repository/session_repository.dart';
+import '../../../core/repository/subject_repository.dart';
 import '../../../core/services/export_service.dart';
 import '../../../core/settings/app_settings.dart';
 import '../../../core/sync/sync_coordinator.dart';
@@ -370,11 +371,14 @@ class _OtpVerificationDialogState
       setState(() => _isVerifying = false);
       if (success) {
         final coordinator = ref.read(syncCoordinatorProvider.notifier);
-        final rootContext = Navigator.of(context, rootNavigator: true).context;
+        final rootNavigator = Navigator.of(context, rootNavigator: true);
+        final overlayContext = rootNavigator.overlay?.context;
         Navigator.of(context).pop();
         // Check if guest import is prompted
-        if (coordinator.shouldPromptGuestImport() && rootContext.mounted) {
-          final choice = await showGuestImportDialog(rootContext);
+        if (coordinator.shouldPromptGuestImport() &&
+            overlayContext != null &&
+            overlayContext.mounted) {
+          final choice = await showGuestImportDialog(overlayContext);
           if (choice != null) {
             await coordinator.handleGuestImport(choice);
           }
@@ -652,16 +656,27 @@ class AccountMenuDialog extends ConsumerWidget {
               onTap: () async {
                 try {
                   final sessions = await ref.read(sessionRepositoryProvider).getAllSessions();
+                  final subjectRepository = ref.read(subjectRepositoryProvider);
+                  final storageIssue = subjectRepository.storageIssue;
+                  if (storageIssue != null) {
+                    throw StateError(
+                      'Subject backup was not created because local subject data could not be read safely: $storageIssue',
+                    );
+                  }
+                  final subjects = await subjectRepository.getAllSubjects(
+                    includeArchived: true,
+                  );
                   final settingsJson = ref.read(settingsProvider).toJson();
                   final jsonStr = SessionExportService.exportJsonBackupV2(
                     sessions: sessions,
                     settings: settingsJson,
+                    subjects: subjects.map((subject) => subject.toMap()).toList(),
                   );
                   await Clipboard.setData(ClipboardData(text: jsonStr));
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('JSON v2 Backup with ${sessions.length} sessions copied to clipboard.'),
+                        content: Text('JSON v2 Backup with ${sessions.length} sessions and ${subjects.length} subjects copied to clipboard.'),
                         behavior: SnackBarBehavior.floating,
                       ),
                     );

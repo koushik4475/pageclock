@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pageclock/core/account/account_scope.dart';
 import 'package:pageclock/core/models/reading_session.dart';
+import 'package:pageclock/core/models/subject.dart';
+import 'package:pageclock/core/repository/subject_repository_contract.dart';
 import 'package:pageclock/core/repository/web_session_repository.dart';
 import 'package:pageclock/core/sync/cloud_session_data_source.dart';
 import 'package:pageclock/core/sync/sync_coordinator.dart';
@@ -101,6 +103,7 @@ void main() {
     int? endedAtUtc = 1700001800000,
     int? deletedAt,
     String? note = 'Sync test session',
+    String? subjectId,
   }) {
     return ReadingSession(
       id: id,
@@ -109,6 +112,7 @@ void main() {
       durationMs: 1800000,
       tzOffsetMin: 0,
       note: note,
+      subjectId: subjectId,
       source: 'timer',
       createdAt: 1700000000000,
       updatedAt: updatedAt,
@@ -331,9 +335,19 @@ void main() {
     });
 
     test('guest import: merge option imports completed sessions and preserves guest partition', () async {
+      final guestSubject = Subject(
+        id: 'guest-reading-id',
+        name: 'Reading',
+        color: '#F97316',
+      );
+      final userSubjects = InMemorySubjectRepository();
+      await prefs.setString(
+        AccountScope.guestSubjectsKey,
+        json.encode([guestSubject.toMap()]),
+      );
       // 1. Populate guest partition with 1 completed and 1 running session
       final guestSessions = [
-        createSession(id: 'guest_completed_1', updatedAt: 1000, endedAtUtc: 1700001800000),
+        createSession(id: 'guest_completed_1', updatedAt: 1000, endedAtUtc: 1700001800000, subjectId: guestSubject.id),
         createSession(id: 'guest_running_2', updatedAt: 1000, endedAtUtc: null), // Running timer
       ];
       await prefs.setString(
@@ -346,6 +360,7 @@ void main() {
         repository: repository,
         dataSource: dataSource,
         userId: userId,
+        subjects: userSubjects,
         autoSync: false,
       );
 
@@ -358,6 +373,9 @@ void main() {
       // Completed session was imported into user partition
       final userSessions = await repository.getAllSessions();
       expect(userSessions.any((s) => s.id == 'guest_completed_1'), isTrue);
+      expect(userSessions.singleWhere((s) => s.id == 'guest_completed_1').subjectId,
+          guestSubject.id);
+      expect(await userSubjects.getAllSubjects(), hasLength(1));
       // Running timer must NEVER be imported
       expect(userSessions.any((s) => s.id == 'guest_running_2'), isFalse);
 
@@ -370,6 +388,35 @@ void main() {
       // Guest import log records this user
       final logRaw = prefs.getString(AccountScope.guestImportLogKey);
       expect(logRaw, contains(userId));
+      await userSubjects.dispose();
+    });
+
+    test('guest import choice remains retryable after local merge failure', () async {
+      const retryUserId = 'usr_retry_guest_import';
+      final retryRepository = _RejectFirstPull(prefs, 'retry-user-sessions');
+      final guest = createSession(id: 'retry-guest', updatedAt: 1000);
+      await prefs.setString(
+        AccountScope.guestSessionsKey,
+        json.encode([guest.toMap()]),
+      );
+      final coordinator = SyncCoordinator(
+        prefs: prefs,
+        repository: retryRepository,
+        dataSource: dataSource,
+        userId: retryUserId,
+        autoSync: false,
+      );
+
+      await expectLater(
+        coordinator.handleGuestImport(GuestImportChoice.merge),
+        throwsStateError,
+      );
+      expect(coordinator.syncMeta.importChoice, isNull);
+
+      await coordinator.handleGuestImport(GuestImportChoice.merge);
+      expect(await retryRepository.getAllSessions(), hasLength(1));
+      expect(coordinator.syncMeta.importChoice, GuestImportChoice.merge);
+      coordinator.dispose();
     });
   });
 }

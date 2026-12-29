@@ -388,7 +388,14 @@ class NotificationService {
       settings.dailyReminderMinute,
     );
     if (!scheduled.isAfter(now)) {
-      scheduled = scheduled.add(const Duration(days: 1));
+      scheduled = tz.TZDateTime(
+        tz.local,
+        now.year,
+        now.month,
+        now.day + 1,
+        settings.dailyReminderHour,
+        settings.dailyReminderMinute,
+      );
     }
     await _plugin.zonedSchedule(
       _reminderId,

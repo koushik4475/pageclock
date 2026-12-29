@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/format/formatters.dart';
@@ -48,12 +49,16 @@ class _CalendarSessionSegment {
 class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   late DateTime _selectedDay;
   final ScrollController _scrollController = ScrollController();
+  Timer? _clockRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
     _selectedDay = DateTime(now.year, now.month, now.day);
+    _clockRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
 
     // Scroll to current hour on open
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -71,6 +76,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
   @override
   void dispose() {
+    _clockRefreshTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -312,6 +318,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     }),
 
                     // Session Time Blocks (split at selected-day boundaries)
+                    final laneAreaWidth =
+                        (constraints.maxWidth - 88.0)
+                            .clamp(0.0, constraints.maxWidth)
+                            .toDouble();
                     ...daySegments.map((segment) {
                       final session = segment.session;
                       final blockColor = colorForSession(session);
@@ -323,10 +333,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                       return Positioned(
                         top: segment.top,
                         left: 72 +
-                            ((constraints.maxWidth - 88) *
+                            (laneAreaWidth *
                                 segment.laneIndex /
                                 segment.laneCount),
-                        width: (constraints.maxWidth - 88) / segment.laneCount,
+                        width: laneAreaWidth / segment.laneCount,
                         height: segment.height,
                         child: Padding(
                           padding: const EdgeInsets.only(right: 4),
@@ -482,7 +492,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   ) {
     final accent = colorScheme.primary;
     final daysFromWeekStart = (_selectedDay.weekday - weekStartDay + 7) % 7;
-    final weekStart = _selectedDay.subtract(Duration(days: daysFromWeekStart));
+    final weekStart = DateTime(
+      _selectedDay.year,
+      _selectedDay.month,
+      _selectedDay.day - daysFromWeekStart,
+    );
     final dayLabels = weekStartDay == DateTime.monday
         ? const ['M', 'T', 'W', 'T', 'F', 'S', 'S']
         : const ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -492,7 +506,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: List.generate(7, (i) {
-          final dayDate = weekStart.add(Duration(days: i));
+          final dayDate = DateTime(
+            weekStart.year,
+            weekStart.month,
+            weekStart.day + i,
+          );
           final isSelected = dayDate.year == _selectedDay.year &&
               dayDate.month == _selectedDay.month &&
               dayDate.day == _selectedDay.day;
