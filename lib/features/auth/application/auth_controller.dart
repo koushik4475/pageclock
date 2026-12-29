@@ -85,7 +85,7 @@ class AuthController extends StateNotifier<AuthState> {
       if (user != null) {
         if (!await _activateUserScope(user.id)) {
           state = const AuthState.error(timerBlockedMessage);
-          await _authRepository?.signOut();
+          await _authRepository.signOut();
           return;
         }
         state = AuthState.authenticated(user);
