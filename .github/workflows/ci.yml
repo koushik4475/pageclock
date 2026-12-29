@@ -134,7 +134,7 @@ jobs:
   ios-webkit-smoke:
     needs: [ verify-and-web ]
     name: iOS Safari/WebKit PWA smoke (iPhone + iPad)
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
@@ -154,7 +154,7 @@ jobs:
         run: npm install --no-save --no-package-lock playwright@1.65.1
 
       - name: Install WebKit and Chromium browsers
-        run: npx playwright install webkit chromium
+        run: npx playwright install --with-deps webkit chromium
 
       - name: Serve PWA and run iPhone/iPad WebKit smoke checks
         shell: bash
