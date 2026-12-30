@@ -99,9 +99,13 @@ class CompletionSoundService {
 
   static Future<void> stopPreview() async {
     if (kIsWeb) {
-      browser.stop();
+      try {
+        browser.stop();
+      } catch (_) {}
     } else {
-      await _player.stop();
+      try {
+        await _player.stop();
+      } catch (_) {}
     }
   }
 }

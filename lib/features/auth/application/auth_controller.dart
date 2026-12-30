@@ -84,12 +84,15 @@ class AuthController extends StateNotifier<AuthState> {
     _authSubscription = _authRepository?.authStateChanges().listen((AuthUser? user) async {
       if (user != null) {
         if (!await _activateUserScope(user.id)) {
+          if (!mounted) return;
           state = const AuthState.error(timerBlockedMessage);
           await _authRepository.signOut();
           return;
         }
+        if (!mounted) return;
         state = AuthState.authenticated(user);
       } else {
+        if (!mounted) return;
         // A null auth event can also occur during offline token refresh or
         // session restoration. Only explicit signOut/deleteAccount actions
         // switch the persisted local account partition back to Guest.
@@ -100,9 +103,11 @@ class AuthController extends StateNotifier<AuthState> {
 
   Future<void> _restoreAuthenticatedUser(AuthUser user) async {
     if (await _activateUserScope(user.id)) {
+      if (!mounted) return;
       state = AuthState.authenticated(user);
       return;
     }
+    if (!mounted) return;
     state = const AuthState.error(timerBlockedMessage);
     await _authRepository?.signOut();
   }

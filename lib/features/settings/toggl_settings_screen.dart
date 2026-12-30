@@ -542,27 +542,29 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
             ),
             const SizedBox(height: 24),
 
-            // APP UPDATES
-            _buildSectionHeader('APP UPDATES', isDark),
-            _buildCard(
-              isDark,
-              [
-                _buildTile(
-                  title: 'Check for updates',
-                  subtitle: _checkingForUpdates
-                      ? 'Checking GitHub Releases...'
-                      : (_updateStatus ?? 'Installed version • Check for the latest release'),
-                  isDark: isDark,
-                  onTap: _checkingForUpdates ? null : () => _checkForUpdates(context),
-                ),
-                if (_checkingForUpdates)
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 0, 16, 14),
-                    child: LinearProgressIndicator(minHeight: 2),
+            // APP UPDATES (Android APK self-updater only)
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
+              _buildSectionHeader('APP UPDATES', isDark),
+              _buildCard(
+                isDark,
+                [
+                  _buildTile(
+                    title: 'Check for updates',
+                    subtitle: _checkingForUpdates
+                        ? 'Checking GitHub Releases...'
+                        : (_updateStatus ?? 'Check GitHub Releases for the latest APK'),
+                    isDark: isDark,
+                    onTap: _checkingForUpdates ? null : () => _checkForUpdates(context),
                   ),
-              ],
-            ),
-            const SizedBox(height: 24),
+                  if (_checkingForUpdates)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      child: LinearProgressIndicator(minHeight: 2),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
 
             // NOTIFICATIONS
             _buildSectionHeader('NOTIFICATIONS', isDark),
@@ -1074,6 +1076,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   }
 
   Future<void> _checkForUpdates(BuildContext context) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     setState(() {
       _checkingForUpdates = true;
       _updateStatus = null;
@@ -1448,7 +1451,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   Future<void> _handlePdfExport(BuildContext context) async {
     try {
       final sessions = await ref.read(sessionRepositoryProvider).getAllSessions();
-      final isCloud = kIsWeb && ref.read(accountScopeProvider).isUser;
+      final isCloud = CloudConfig.isEnabled && ref.read(accountScopeProvider).isUser;
       await SessionPdfService.printOrSharePdf(sessions, isCloudSync: isCloud);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1541,8 +1544,9 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
         withData: true,
       );
 
+      if (result == null) return;
       String? content;
-      if (result != null && result.files.isNotEmpty) {
+      if (result.files.isNotEmpty) {
         final bytes = result.files.first.bytes;
         if (bytes != null) {
           content = utf8.decode(bytes);
@@ -1731,7 +1735,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     final totalMs = sessions.fold<int>(0, (sum, s) => sum + s.durationMs);
     final hours = totalMs ~/ 3600000;
     final mins = (totalMs % 3600000) ~/ 60000;
-    final isUserScope = kIsWeb && ref.read(accountScopeProvider).isUser;
+    final isUserScope = CloudConfig.isEnabled && ref.read(accountScopeProvider).isUser;
 
     if (!mounted) return;
 
@@ -1759,7 +1763,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
   Future<void> _showResetAppConfirmation(BuildContext context) async {
     if (!mounted) return;
 
-    final isUserScope = kIsWeb && ref.read(accountScopeProvider).isUser;
+    final isUserScope = CloudConfig.isEnabled && ref.read(accountScopeProvider).isUser;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => _ResetAppDialog(
@@ -1773,6 +1777,11 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     await ref.read(sessionRepositoryProvider).hardDeleteAll();
     await ref.read(subjectRepositoryProvider).clearAll();
     await ref.read(settingsProvider.notifier).resetToDefaults();
+    if (!kIsWeb) {
+      try {
+        await NotificationService.disableNotifications();
+      } catch (_) {}
+    }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('App has been reset to defaults.')),

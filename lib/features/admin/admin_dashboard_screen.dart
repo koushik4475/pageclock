@@ -118,20 +118,29 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                       ],
                       if (showDirectory) ...[
                         const SizedBox(height: 25),
-                        _AdminClientDirectory(
-                          clients: clients,
-                          countryOptions: [
-                            'All countries',
-                            ...data.countryDistribution
-                              .map((row) => row['countryName'] as String? ?? '')
-                              .where((name) => name.isNotEmpty)
-                              .toSet().toList()..sort(),
-                          ],
-                          selectedCountry: countryFilter,
-                          onCountryChanged: (value) => setState(() => countryFilter = value),
-                          sortOrder: sortOrder,
-                          onSortChanged: (value) => setState(() => sortOrder = value),
-                          onSearch: (value) => setState(() => query = value),
+                        Builder(
+                          builder: (_) {
+                            final countryOptions = [
+                              'All countries',
+                              ...data.countryDistribution
+                                .map((row) => row['countryName'] as String? ?? '')
+                                .where((name) => name.isNotEmpty)
+                                .toSet().toList()..sort(),
+                            ];
+                            final safeSelectedCountry =
+                                countryOptions.contains(countryFilter)
+                                    ? countryFilter
+                                    : 'All countries';
+                            return _AdminClientDirectory(
+                              clients: clients,
+                              countryOptions: countryOptions,
+                              selectedCountry: safeSelectedCountry,
+                              onCountryChanged: (value) => setState(() => countryFilter = value),
+                              sortOrder: sortOrder,
+                              onSortChanged: (value) => setState(() => sortOrder = value),
+                              onSearch: (value) => setState(() => query = value),
+                            );
+                          },
                         ),
                       ],
                       if (section == 'Activity')
@@ -617,7 +626,7 @@ class _AdminCountryPanel extends StatelessWidget {
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
                 const SizedBox(width: 10),
                 SizedBox(width: 76, child: LinearProgressIndicator(
-                  value: total == 0 ? 0 : ((row['clients'] as num).toDouble() / total),
+                  value: total == 0 ? 0 : (((row['clients'] as num?)?.toDouble() ?? 0) / total).clamp(0.0, 1.0),
                   minHeight: 6, borderRadius: BorderRadius.circular(8))),
               ])),
           ]),

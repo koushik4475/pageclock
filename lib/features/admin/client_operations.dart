@@ -63,6 +63,7 @@ class _ClientActionsState extends ConsumerState<ClientActions> {
     } finally {
       if (mounted) {
         ref.invalidate(clientAdminStatusProvider(widget.id));
+        ref.invalidate(adminDashboardProvider);
         setState(() => busy = false);
       }
     }

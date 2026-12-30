@@ -2,6 +2,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/calls/call_service.dart';
@@ -55,8 +57,40 @@ Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
       type == 'cancel_call' ||
       type == 'answered_elsewhere') {
     final callId = data['call_id'] as String?;
+    final roomName = data['room_name'] as String?;
     if (callId != null && callId.isNotEmpty) {
-      await CallService.dismissCallKit(callId, suppressDeclineEvent: true);
+      // NEVER kill an active accepted call/ongoing FGS when `answered_elsewhere`
+      // bounces back to the accepting device itself!
+      if (type == 'answered_elsewhere') {
+        try {
+          final calls = await FlutterCallkitIncoming.activeCalls();
+          final isAcceptedHere = calls.any((c) {
+            final matchesId = c.id == callId;
+            final matchesRoom = roomName != null &&
+                roomName.isNotEmpty &&
+                c.extra != null &&
+                (c.extra!['roomName'] as String?) == roomName;
+            return (matchesId || matchesRoom) && c.isAccepted;
+          });
+          if (isAcceptedHere) return;
+        } catch (_) {
+          // Fail safe: never tear down an ongoing call blindly on `answered_elsewhere`.
+          return;
+        }
+      }
+      await CallService.dismissCallKit(
+        callId,
+        suppressDeclineEvent: true,
+        suppressEndEvent: true,
+        roomName: roomName,
+      );
+    }
+  } else if (type == 'chat_unsend') {
+    final senderId = data['sender_id'] as String?;
+    if (senderId != null && senderId.isNotEmpty) {
+      try {
+        await FlutterLocalNotificationsPlugin().cancel(0, tag: 'chat_$senderId');
+      } catch (_) {}
     }
   }
 }
@@ -103,6 +137,13 @@ class PushTokenService {
           _foregroundCallHandler?.call(
             Map<String, dynamic>.from(message.data),
           );
+        } else if (type == 'chat_unsend') {
+          final senderId = message.data['sender_id'] as String?;
+          if (senderId != null && senderId.isNotEmpty) {
+            FlutterLocalNotificationsPlugin()
+                .cancel(0, tag: 'chat_$senderId')
+                .catchError((_) {});
+          }
         }
       });
       FirebaseMessaging.onMessageOpenedApp.listen((message) {

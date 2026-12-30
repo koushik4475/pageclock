@@ -111,6 +111,14 @@ class AppUpdateService {
       }
 
       final release = AppReleaseInfo.fromJson(data);
+      if (release.apkDownloadUrl.isEmpty) {
+        return UpdateCheckResult(
+          hasUpdate: false,
+          currentVersion: '$currentVersion+$currentBuild',
+          latestVersion: release.tagName,
+          errorMessage: 'No Android APK asset found for release ${release.tagName}.',
+        );
+      }
       final apkUri = Uri.tryParse(release.apkDownloadUrl);
       if (apkUri == null ||
           !ApkDownloader.isTrustedDownloadUri(apkUri) ||

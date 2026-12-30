@@ -6,6 +6,7 @@ import '../calls/call_service.dart';
 import 'chat_theme.dart';
 import 'friend_unread_provider.dart';
 import 'friends_workspace.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -1595,15 +1596,16 @@ String friendThreadId(String a, String b) =>
 
 /// A dedicated profile route rather than a cramped modal dialog.
 /// Uses the application's active ThemeData so every PageClock palette works.
-void openFriendProfile(BuildContext context, String friendId) {
+void openFriendProfile(BuildContext context, String friendId, {bool fromChat = false}) {
   Navigator.of(context).push(MaterialPageRoute<void>(
-    builder: (_) => FriendProfileScreen(friendId: friendId),
+    builder: (_) => FriendProfileScreen(friendId: friendId, fromChat: fromChat),
   ));
 }
 
 class FriendProfileScreen extends StatefulWidget {
-  const FriendProfileScreen({super.key, required this.friendId});
+  const FriendProfileScreen({super.key, required this.friendId, this.fromChat = false});
   final String friendId;
+  final bool fromChat;
 
   @override
   State<FriendProfileScreen> createState() => _FriendProfileScreenState();
@@ -1963,17 +1965,23 @@ class _FriendProfileScreenState extends State<FriendProfileScreen> {
                             children: [
                               Expanded(
                                 child: OutlinedButton.icon(
-                                  onPressed: () => Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) => FriendChatScreen(
-                                        friendId: widget.friendId,
-                                        name: name,
-                                        avatarUrl: hasAvatar ? avatarUrl : null,
-                                        isOnline: isOnline,
-                                        onClose: () => Navigator.of(context).maybePop(),
+                                  onPressed: () {
+                                    if (widget.fromChat) {
+                                      Navigator.of(context).maybePop();
+                                      return;
+                                    }
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => FriendChatScreen(
+                                          friendId: widget.friendId,
+                                          name: name,
+                                          avatarUrl: hasAvatar ? avatarUrl : null,
+                                          isOnline: isOnline,
+                                          onClose: () => Navigator.of(context).maybePop(),
+                                        ),
                                       ),
-                                    ),
-                                  ),
+                                    );
+                                  },
                                   icon: Icon(Icons.chat_bubble_outline_rounded, color: accentBlue),
                                   label: Text(
                                     'MESSAGE',
@@ -2415,6 +2423,9 @@ class _FriendChatScreenState extends State<FriendChatScreen>
   RealtimeChannel? _settingsChannel;
   Timer? _typingStopTimer;
   Timer? _typingDebounce;
+  Timer? _typingHeartbeat;
+  Timer? _expiryTimer;
+  DateTime? _nextExpiryUtc;
   final Set<String> _seenPeerMsgIds = {};
   final Set<String> _hiddenIds = {};
   final List<Map<String, dynamic>> _optimisticMessages = [];
@@ -2487,6 +2498,15 @@ class _FriendChatScreenState extends State<FriendChatScreen>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       notifier.clearActiveFriendIf(widget.friendId);
+      _typingHeartbeat?.cancel();
+      _typingDebounce?.cancel();
+      if (_sentTyping) {
+        _sentTyping = false;
+        try {
+          final me = Supabase.instance.client.auth.currentUser?.id;
+          if (me != null) _sendTypingSignal(me, false);
+        } catch (_) {}
+      }
     }
   }
 
@@ -2545,7 +2565,10 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     final sb = Supabase.instance.client;
 
     _typingChannel = sb
-        .channel('chat-typing-$threadId')
+        .channel(
+          'chat-typing-$threadId',
+          opts: const RealtimeChannelConfig(private: true),
+        )
         .onBroadcast(
           event: 'typing',
           callback: (payload) {
@@ -2596,6 +2619,7 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     final hasText = input.text.trim().isNotEmpty && _editingMessageId == null;
     if (!hasText) {
       _typingDebounce?.cancel();
+      _typingHeartbeat?.cancel();
       if (_sentTyping) {
         _sentTyping = false;
         _sendTypingSignal(me, false);
@@ -2605,9 +2629,18 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     if (!_sentTyping) {
       _sentTyping = true;
       _sendTypingSignal(me, true);
+      _typingHeartbeat?.cancel();
+      _typingHeartbeat = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+        if (!mounted || !_sentTyping) {
+          _typingHeartbeat?.cancel();
+          return;
+        }
+        _sendTypingSignal(me, true);
+      });
     }
     _typingDebounce?.cancel();
     _typingDebounce = Timer(const Duration(seconds: 2), () {
+      _typingHeartbeat?.cancel();
       _sentTyping = false;
       _sendTypingSignal(me, false);
     });
@@ -2624,6 +2657,17 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     } catch (_) {}
   }
 
+  bool _isMissingSchemaError(Object e, {bool function = false}) {
+    if (e is PostgrestException) {
+      final code = e.code ?? '';
+      if (function) {
+        return code == '42883' || code == 'PGRST202';
+      }
+      return code == '42703' || code == 'PGRST204' || code == '42P01' || code == 'PGRST205';
+    }
+    return false;
+  }
+
   Future<void> _fetchDisappearSettings(String me, String threadId) async {
     try {
       final row = await Supabase.instance.client
@@ -2637,9 +2681,10 @@ class _FriendChatScreenState extends State<FriendChatScreen>
       if (secs != _disappearSeconds) {
         setState(() => _disappearSeconds = secs);
       }
-    } catch (_) {
-      // Migration 0022 may not be applied yet.
-      _disappearSupported = false;
+    } catch (e) {
+      if (_isMissingSchemaError(e)) {
+        _disappearSupported = false;
+      }
     }
   }
 
@@ -2680,6 +2725,21 @@ class _FriendChatScreenState extends State<FriendChatScreen>
       }
     } catch (_) {}
     try {
+      final muteRow = await Supabase.instance.client
+          .from('friend_chat_mutes')
+          .select('muted_user_id')
+          .eq('user_id', me)
+          .eq('muted_user_id', widget.friendId)
+          .maybeSingle();
+      final serverMuted = muteRow != null;
+      await ChatLocalPreferences.setFriendMuted(widget.friendId, serverMuted);
+      if (mounted && serverMuted != _isMuted) {
+        setState(() => _isMuted = serverMuted);
+      }
+    } catch (_) {
+      // Migration 0023 may not be applied yet; keep local mute preference.
+    }
+    try {
       final canSee = await Supabase.instance.client.rpc(
         'friend_can_see_read_receipts',
         params: {'other': widget.friendId},
@@ -2703,8 +2763,12 @@ class _FriendChatScreenState extends State<FriendChatScreen>
               .eq('thread_id', threadId)
               .order('created_at', ascending: false)
               .limit(200);
-        } catch (_) {
-          _disappearSupported = false;
+        } catch (e) {
+          if (_isMissingSchemaError(e)) {
+            _disappearSupported = false;
+          } else {
+            rethrow;
+          }
         }
       }
       if (rows == null && _extendedSelectOk) {
@@ -2715,8 +2779,12 @@ class _FriendChatScreenState extends State<FriendChatScreen>
               .eq('thread_id', threadId)
               .order('created_at', ascending: false)
               .limit(200);
-        } catch (_) {
-          _extendedSelectOk = false;
+        } catch (e) {
+          if (_isMissingSchemaError(e)) {
+            _extendedSelectOk = false;
+          } else {
+            rethrow;
+          }
         }
       }
       rows ??= await Supabase.instance.client
@@ -2749,11 +2817,15 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     WidgetsBinding.instance.removeObserver(this);
     _typingStopTimer?.cancel();
     _typingDebounce?.cancel();
-    final me = Supabase.instance.client.auth.currentUser?.id;
-    if (me != null && _sentTyping) {
-      _sendTypingSignal(me, false);
-    }
-    _teardownRealtimeChannels();
+    _typingHeartbeat?.cancel();
+    _expiryTimer?.cancel();
+    try {
+      final me = Supabase.instance.client.auth.currentUser?.id;
+      if (me != null && _sentTyping) {
+        _sendTypingSignal(me, false);
+      }
+      _teardownRealtimeChannels();
+    } catch (_) {}
     input.removeListener(_onInputChanged);
     _searchCtrl.removeListener(_onSearchChanged);
     final notifier = _unreadNotifier;
@@ -2857,12 +2929,13 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     }
     setState(() => sending = true);
     try {
-      await Supabase.instance.client.rpc(
+      final res = await Supabase.instance.client.rpc(
         'friend_chat_edit_message',
         params: {'p_message_id': editId, 'p_new_body': newBody},
       );
       if (!mounted) return;
-      final editedIso = DateTime.now().toUtc().toIso8601String();
+      final editedIso = (res is Map ? res['edited_at']?.toString() : null) ??
+          DateTime.now().toUtc().toIso8601String();
       setState(() {
         _cachedMessages = _cachedMessages.map((row) {
           if (row['id']?.toString() == editId) {
@@ -2889,11 +2962,21 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     final msg = e.toString();
     if (msg.contains('15 minutes')) return '15-minute edit window expired.';
     if (msg.contains('60 hours')) return '60-hour unsend window expired.';
+    if (msg.contains('deleted message')) return 'Message was already deleted.';
+    if (msg.contains('expired message')) return 'Message has expired.';
+    if (msg.contains('accepted friends')) return 'You are no longer friends.';
     return 'Please try again.';
   }
 
   Future<void> _deleteForMe(String messageId) async {
-    setState(() => _hiddenIds.add(messageId));
+    setState(() {
+      _hiddenIds.add(messageId);
+      if (_editingMessageId == messageId) {
+        _editingMessageId = null;
+        _editingOriginalBody = null;
+        input.clear();
+      }
+    });
     try {
       await Supabase.instance.client.rpc(
         'friend_chat_delete_for_me',
@@ -2912,12 +2995,13 @@ class _FriendChatScreenState extends State<FriendChatScreen>
 
   Future<void> _unsendForEveryone(String messageId) async {
     try {
-      await Supabase.instance.client.rpc(
+      final res = await Supabase.instance.client.rpc(
         'friend_chat_unsend_message',
         params: {'p_message_id': messageId},
       );
       if (!mounted) return;
-      final delIso = DateTime.now().toUtc().toIso8601String();
+      final delIso = (res is Map ? res['deleted_at']?.toString() : null) ??
+          DateTime.now().toUtc().toIso8601String();
       setState(() {
         _cachedMessages = _cachedMessages.map((row) {
           if (row['id']?.toString() == messageId) {
@@ -2925,6 +3009,11 @@ class _FriendChatScreenState extends State<FriendChatScreen>
           }
           return row;
         }).toList();
+        if (_editingMessageId == messageId) {
+          _editingMessageId = null;
+          _editingOriginalBody = null;
+          input.clear();
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -3180,19 +3269,17 @@ class _FriendChatScreenState extends State<FriendChatScreen>
           'friend_chat_clear_thread',
           params: {'other': widget.friendId},
         );
-      } catch (_) {
-        // Fallback before migration 0021 is applied: hide visible rows directly
-        // via friend_chat_hidden (already live from 0020).
-        if (idsToHide.isNotEmpty) {
-          await Supabase.instance.client.from('friend_chat_hidden').upsert(
-                [
-                  for (final id in idsToHide)
-                    {'user_id': me, 'message_id': id},
-                ],
-                onConflict: 'user_id,message_id',
-                ignoreDuplicates: true,
-              );
-        }
+      } catch (e) {
+        if (!_isMissingSchemaError(e, function: true)) rethrow;
+        if (idsToHide.isEmpty) rethrow;
+        await Supabase.instance.client.from('friend_chat_hidden').upsert(
+              [
+                for (final id in idsToHide)
+                  {'user_id': me, 'message_id': id},
+              ],
+              onConflict: 'user_id,message_id',
+              ignoreDuplicates: true,
+            );
       }
       await _unreadNotifier?.markRead(widget.friendId);
       await _unreadNotifier?.refreshFromServer();
@@ -3286,6 +3373,9 @@ class _FriendChatScreenState extends State<FriendChatScreen>
         ignoreDuplicates: true,
       );
       if (!mounted) return;
+      if (pendingId == id) {
+        pendingBody = pendingId = null;
+      }
       _fetchMessages(me, friendThreadId(me, widget.friendId));
     } catch (_) {
       if (!mounted) return;
@@ -3299,7 +3389,56 @@ class _FriendChatScreenState extends State<FriendChatScreen>
           }
         }
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Still could not send. Tap to retry or discard.'),
+        ),
+      );
     }
+  }
+
+  void _showFailedMessageOptions(Map<String, dynamic> m) {
+    final id = m['id']?.toString();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text('Retry sending'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _retryFailedOptimistic(m);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                'Discard message',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _optimisticMessages.removeWhere((o) => o['id']?.toString() == id);
+                  if (pendingId == id) {
+                    pendingBody = pendingId = null;
+                  }
+                });
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> send() async {
@@ -3329,6 +3468,11 @@ class _FriendChatScreenState extends State<FriendChatScreen>
       'recipient': widget.friendId,
       'body': body,
       'created_at': DateTime.now().toUtc().toIso8601String(),
+      if (_disappearSeconds > 0)
+        'expires_at': DateTime.now()
+            .toUtc()
+            .add(Duration(seconds: _disappearSeconds))
+            .toIso8601String(),
       '_local_status': 'sending',
     };
     setState(() {
@@ -3469,16 +3613,27 @@ class _FriendChatScreenState extends State<FriendChatScreen>
   }
 
   Future<void> _toggleMute() async {
-    final next = !_isMuted;
-    await ChatLocalPreferences.setFriendMuted(widget.friendId, next);
-    if (!mounted) return;
+    final prev = _isMuted;
+    final next = !prev;
     setState(() => _isMuted = next);
+    await ChatLocalPreferences.setFriendMuted(widget.friendId, next);
+    var syncedServer = false;
+    try {
+      await Supabase.instance.client.rpc(
+        'friend_set_chat_muted',
+        params: {'other': widget.friendId, 'p_muted': next},
+      );
+      syncedServer = true;
+    } catch (_) {}
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         content: Text(
           next
-              ? 'Notifications muted for ${widget.name}'
+              ? (syncedServer
+                  ? 'Notifications muted for ${widget.name}'
+                  : 'Muted in-app alerts for ${widget.name}')
               : 'Notifications unmuted for ${widget.name}',
         ),
       ),
@@ -3494,24 +3649,6 @@ class _FriendChatScreenState extends State<FriendChatScreen>
         'friend_set_show_read_receipts',
         params: {'p_enabled': next},
       );
-      final canSee = await Supabase.instance.client.rpc(
-        'friend_can_see_read_receipts',
-        params: {'other': widget.friendId},
-      );
-      if (!mounted) return;
-      if (canSee is bool) {
-        setState(() => _canSeeReadReceipts = canSee);
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text(
-            next
-                ? 'Read receipts turned on'
-                : 'Read receipts turned off (mutual)',
-          ),
-        ),
-      );
     } catch (_) {
       if (mounted) {
         setState(() => _myShowReadReceipts = prev);
@@ -3522,12 +3659,40 @@ class _FriendChatScreenState extends State<FriendChatScreen>
           ),
         );
       }
+      return;
     }
+    try {
+      final canSee = await Supabase.instance.client.rpc(
+        'friend_can_see_read_receipts',
+        params: {'other': widget.friendId},
+      );
+      if (mounted && canSee is bool) {
+        setState(() => _canSeeReadReceipts = canSee);
+      }
+    } catch (_) {
+      if (mounted && !next) {
+        setState(() => _canSeeReadReceipts = false);
+      }
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(
+          next
+              ? 'Read receipts turned on for all chats'
+              : 'Read receipts turned off for all chats (mutual)',
+        ),
+      ),
+    );
   }
 
   Future<void> _exportChat() async {
     final me = Supabase.instance.client.auth.currentUser?.id;
     if (me == null) return;
+    if (!_hiddenLoaded) {
+      await _fetchHiddenAndPrivacy(me);
+    }
     final byId = <String, Map<String, dynamic>>{};
     for (final m in _cachedMessages) {
       final id = m['id']?.toString();
@@ -3613,55 +3778,44 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     }
   }
 
-  static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()]+');
+  static final RegExp _urlRegex = RegExp(r'https?://[^\s<>]+');
 
   Widget _buildMessageBody(String body, TextStyle baseStyle, Color linkColor) {
     final matches = _urlRegex.allMatches(body).toList();
     if (matches.isEmpty) {
-      return SelectableText(body, style: baseStyle);
+      return Text(body, style: baseStyle);
     }
-    final spans = <InlineSpan>[];
-    var cursor = 0;
-    for (final match in matches) {
-      if (match.start > cursor) {
-        spans.add(TextSpan(text: body.substring(cursor, match.start)));
+    return _LinkableMessageText(
+      body: body,
+      matches: matches,
+      baseStyle: baseStyle,
+      linkColor: linkColor,
+      onOpenUrl: _openSafeUrl,
+    );
+  }
+
+  void _scheduleNextExpiry(List<Map<String, dynamic>> messages, DateTime nowUtc) {
+    DateTime? soonest;
+    for (final m in messages) {
+      final raw = m['expires_at']?.toString();
+      if (raw == null || raw.isEmpty) continue;
+      final dt = DateTime.tryParse(raw)?.toUtc();
+      if (dt != null && dt.isAfter(nowUtc)) {
+        if (soonest == null || dt.isBefore(soonest)) soonest = dt;
       }
-      var url = match.group(0)!;
-      var trailing = '';
-      while (url.isNotEmpty && '.,!?;:)]'.contains(url[url.length - 1])) {
-        trailing = url[url.length - 1] + trailing;
-        url = url.substring(0, url.length - 1);
-      }
-      final launchTarget = url;
-      if (launchTarget.isNotEmpty) {
-        spans.add(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.baseline,
-            baseline: TextBaseline.alphabetic,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(4),
-              onTap: () => _openSafeUrl(launchTarget),
-              child: Text(
-                launchTarget,
-                style: baseStyle.copyWith(
-                  color: linkColor,
-                  decoration: TextDecoration.underline,
-                  decorationColor: linkColor,
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-      if (trailing.isNotEmpty) {
-        spans.add(TextSpan(text: trailing));
-      }
-      cursor = match.end;
     }
-    if (cursor < body.length) {
-      spans.add(TextSpan(text: body.substring(cursor)));
-    }
-    return SelectableText.rich(TextSpan(style: baseStyle, children: spans));
+    if (soonest == _nextExpiryUtc) return;
+    _nextExpiryUtc = soonest;
+    _expiryTimer?.cancel();
+    if (soonest == null) return;
+    final delay = soonest.difference(nowUtc) + const Duration(milliseconds: 250);
+    final safeDelay = delay > const Duration(hours: 24)
+        ? const Duration(hours: 24)
+        : (delay.isNegative ? const Duration(milliseconds: 250) : delay);
+    _expiryTimer = Timer(safeDelay, () {
+      _nextExpiryUtc = null;
+      if (mounted) setState(() {});
+    });
   }
 
   @override Widget build(BuildContext context) {
@@ -3672,11 +3826,9 @@ class _FriendChatScreenState extends State<FriendChatScreen>
     final outFg = _chatTheme.resolveOnOutgoing(theme);
     final inBg = _chatTheme.resolveIncoming(theme);
     final inFg = _chatTheme.resolveOnIncoming(theme);
-    final outIsDark =
-        ThemeData.estimateBrightnessForColor(outBg) == Brightness.dark;
     final inIsDark =
         ThemeData.estimateBrightnessForColor(inBg) == Brightness.dark;
-    final outLink = outIsDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
+    final outLink = outFg;
     final inLink = inIsDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
     final onlineGreen = theme.brightness == Brightness.dark
         ? const Color(0xFF3FB950)
@@ -3695,7 +3847,7 @@ class _FriendChatScreenState extends State<FriendChatScreen>
         titleSpacing: widget.onClose == null ? 16 : 0,
         title: InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () => openFriendProfile(context, widget.friendId),
+          onTap: () => openFriendProfile(context, widget.friendId, fromChat: true),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
             child: Row(
@@ -3850,7 +4002,7 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                   _fetchMessages(uid, friendThreadId(uid, widget.friendId));
                 }
               } else if (value == 'profile') {
-                openFriendProfile(context, widget.friendId);
+                openFriendProfile(context, widget.friendId, fromChat: true);
               } else if (value == 'clear') {
                 _confirmClearChat();
               }
@@ -3920,8 +4072,8 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                     const SizedBox(width: 10),
                     Text(
                       _myShowReadReceipts
-                          ? 'Hide read receipts'
-                          : 'Show read receipts',
+                          ? 'Hide read receipts (all)'
+                          : 'Show read receipts (all)',
                     ),
                   ],
                 ),
@@ -4131,6 +4283,7 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                       }
                     }
 
+                    _scheduleNextExpiry(messages, nowUtc);
                     if ((!_hiddenLoaded && _loadError == null) ||
                         (messages.isEmpty &&
                             _initialLoading &&
@@ -4285,9 +4438,11 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                                     constraints:
                                         BoxConstraints(maxWidth: maxBubbleWidth),
                                     child: GestureDetector(
-                                      onLongPress: () => _showMessageActions(m, mine),
+                                      onLongPress: () => localStatus == 'failed'
+                                          ? _showFailedMessageOptions(m)
+                                          : _showMessageActions(m, mine),
                                       onTap: localStatus == 'failed'
-                                          ? () => _retryFailedOptimistic(m)
+                                          ? () => _showFailedMessageOptions(m)
                                           : null,
                                       child: Container(
                                         margin: EdgeInsets.only(
@@ -4366,22 +4521,33 @@ class _FriendChatScreenState extends State<FriendChatScreen>
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 if (localStatus == 'failed') ...[
-                                                  Icon(
-                                                    Icons.error_outline_rounded,
-                                                    size: 12,
-                                                    color: mine && outIsDark
-                                                        ? const Color(0xFFFCA5A5)
-                                                        : colors.error,
-                                                  ),
-                                                  const SizedBox(width: 4),
-                                                  Text(
-                                                    'Tap to retry',
-                                                    style: TextStyle(
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w700,
-                                                      color: mine && outIsDark
-                                                          ? const Color(0xFFFCA5A5)
-                                                          : colors.error,
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: colors.errorContainer,
+                                                      borderRadius: BorderRadius.circular(8),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.error_outline_rounded,
+                                                          size: 12,
+                                                          color: colors.onErrorContainer,
+                                                        ),
+                                                        const SizedBox(width: 4),
+                                                        Text(
+                                                          'Tap to retry',
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            fontWeight: FontWeight.w700,
+                                                            color: colors.onErrorContainer,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
                                                 ] else ...[
@@ -4544,6 +4710,92 @@ class _FriendChatScreenState extends State<FriendChatScreen>
         ),
       ]),
     );
+  }
+}
+
+class _LinkableMessageText extends StatefulWidget {
+  const _LinkableMessageText({
+    required this.body,
+    required this.matches,
+    required this.baseStyle,
+    required this.linkColor,
+    required this.onOpenUrl,
+  });
+
+  final String body;
+  final List<RegExpMatch> matches;
+  final TextStyle baseStyle;
+  final Color linkColor;
+  final ValueChanged<String> onOpenUrl;
+
+  @override
+  State<_LinkableMessageText> createState() => _LinkableMessageTextState();
+}
+
+class _LinkableMessageTextState extends State<_LinkableMessageText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  @override
+  void dispose() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in widget.matches) {
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: widget.body.substring(cursor, match.start)));
+      }
+      var url = match.group(0)!;
+      var trailing = '';
+      while (url.isNotEmpty) {
+        final last = url[url.length - 1];
+        final isTrailingPunct = '.,!?;:'.contains(last) ||
+            (last == ')' &&
+                ')'.allMatches(url).length > '('.allMatches(url).length) ||
+            (last == ']' &&
+                ']'.allMatches(url).length > '['.allMatches(url).length);
+        if (!isTrailingPunct) break;
+        trailing = last + trailing;
+        url = url.substring(0, url.length - 1);
+      }
+      final launchTarget = url;
+      if (launchTarget.isNotEmpty) {
+        final recognizer = TapGestureRecognizer()
+          ..onTap = () => widget.onOpenUrl(launchTarget);
+        _recognizers.add(recognizer);
+        spans.add(
+          TextSpan(
+            text: launchTarget,
+            recognizer: recognizer,
+            style: widget.baseStyle.copyWith(
+              color: widget.linkColor,
+              decoration: TextDecoration.underline,
+              decorationColor: widget.linkColor,
+            ),
+          ),
+        );
+      }
+      if (trailing.isNotEmpty) {
+        spans.add(TextSpan(text: trailing));
+      }
+      cursor = match.end;
+    }
+    if (cursor < widget.body.length) {
+      spans.add(TextSpan(text: widget.body.substring(cursor)));
+    }
+    return Text.rich(TextSpan(style: widget.baseStyle, children: spans));
   }
 }
 

@@ -137,6 +137,7 @@ class SyncCoordinator extends StateNotifier<SyncState> {
       consecutiveFailures++;
       debugPrint('[SyncCoordinator] Sync failed: $e\n$st');
       final errorMsg = e.toString();
+      if (_isDisposed) return;
       if (errorMsg.contains('reading_sessions_user_cap') ||
           errorMsg.contains('P0001')) {
         state = SyncState.needsAttention(

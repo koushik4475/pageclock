@@ -90,6 +90,16 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
   }
 
   @override
+  Future<bool> didPopRoute() async {
+    // Intercept Android Back while the full-screen incoming ring overlay is up
+    // (PopScope inside MaterialApp.builder is above Navigator and has no effect).
+    if (_incomingRoomName != null) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
     if (_appResumed) {
@@ -233,6 +243,7 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
           await CallService.dismissCallKit(
             call.id,
             suppressDeclineEvent: true,
+            suppressEndEvent: true,
             roomName: roomName,
           );
           await _handleIncomingRing(
@@ -597,7 +608,9 @@ class _IncomingCallListenerState extends State<IncomingCallListener>
     final reason = payload['reason'] as String?;
     final ctrl = CallController.instance;
     final matchesActive = ctrl.hasActiveCall &&
-        (roomName == null || roomName.isEmpty || roomName == ctrl.roomName);
+        roomName != null &&
+        roomName.isNotEmpty &&
+        roomName == ctrl.roomName;
 
     // CRITICAL FIX: `answered_elsewhere` is sent to the accepting user's own
     // account to dismiss ringing on OTHER devices. It MUST NEVER hang up or

@@ -1,9 +1,9 @@
 import 'dart:ui';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_chart/fl_chart.dart';
 import '../../core/account/account_scope.dart';
+import '../../core/cloud/cloud_config.dart';
 import '../../core/format/formatters.dart';
 import '../../core/models/reading_session.dart';
 import '../../core/repository/subject_repository.dart';
@@ -115,10 +115,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       format: settings.durationFormat,
     );
 
-    // Reports are grouped by the user's currently available (non-archived) tags,
-    // matching both tag.id and display name (legacy sessions stored names).
+    // Reports resolve historical session tags against all subjects (including archived)
+    // so past sessions retain their original name and color instead of becoming Untagged.
     final availableTags =
-        ref.watch(activeSubjectsProvider).valueOrNull ?? const [];
+        ref.watch(allSubjectsProvider).valueOrNull ?? const [];
     final tagNamesById = {
       for (final tag in availableTags) tag.id: tag.name,
     };
@@ -208,7 +208,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             onPressed: () async {
               try {
                 final settings = ref.read(settingsProvider).toJson();
-                final isCloud = kIsWeb && ref.read(accountScopeProvider).isUser;
+                final isCloud = CloudConfig.isEnabled && ref.read(accountScopeProvider).isUser;
                 await SessionPdfService.printOrSharePdf(
                   filteredSessions,
                   settingsSnapshot: settings,

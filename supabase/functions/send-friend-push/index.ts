@@ -188,6 +188,31 @@ Deno.serve(async (req) => {
 
     const admin = createClient(supabaseUrl, serviceRoleKey);
 
+    if (!isFriendRequest && !isChatUnsend) {
+      const a = sender < recipient ? sender : recipient;
+      const b = sender < recipient ? recipient : sender;
+      const [{ data: link }, { data: muteRow }] = await Promise.all([
+        admin
+          .from("friend_links")
+          .select("status")
+          .eq("user_a", a)
+          .eq("user_b", b)
+          .maybeSingle(),
+        admin
+          .from("friend_chat_mutes")
+          .select("muted_user_id")
+          .eq("user_id", recipient)
+          .eq("muted_user_id", sender)
+          .maybeSingle(),
+      ]);
+      if (link?.status !== "accepted") {
+        return Response.json({ skipped: true, reason: "not accepted friends" });
+      }
+      if (muteRow) {
+        return Response.json({ skipped: true, reason: "sender muted by recipient" });
+      }
+    }
+
     const [
       { data: senderProfile, error: profileErr },
       { data: tokenRows, error: tokenErr },

@@ -55,11 +55,11 @@ class ChatThemePreset {
       pattern: ChatWallpaperPattern.dots,
       lightBackground: Color(0xFFE6F1F8),
       darkBackground: Color(0xFF0A1622),
-      lightOutgoing: Color(0xFF0284C7),
-      darkOutgoing: Color(0xFF0369A1),
+      lightOutgoing: Color(0xFF0369A1),
+      darkOutgoing: Color(0xFF075985),
       lightIncoming: Color(0xFFFFFFFF),
       darkIncoming: Color(0xFF15293B),
-      swatch: Color(0xFF0284C7),
+      swatch: Color(0xFF0369A1),
     ),
     ChatThemePreset(
       id: 'lavender',
@@ -189,9 +189,14 @@ class ChatWallpaperBackground extends StatelessWidget {
       color: bg,
       child: preset.pattern == ChatWallpaperPattern.none
           ? child
-          : CustomPaint(
-              painter: _WallpaperPainter(pattern: preset.pattern, color: tint),
-              child: child,
+          : RepaintBoundary(
+              child: ClipRect(
+                child: CustomPaint(
+                  painter:
+                      _WallpaperPainter(pattern: preset.pattern, color: tint),
+                  child: child,
+                ),
+              ),
             ),
     );
   }
@@ -263,11 +268,9 @@ class ChatLocalPreferences {
 
   static Future<void> setThemeForFriend(String friendId, String themeId) async {
     final prefs = await SharedPreferences.getInstance();
-    if (themeId == ChatThemePreset.defaultId) {
-      await prefs.remove(_friendThemeKey(friendId));
-    } else {
-      await prefs.setString(_friendThemeKey(friendId), themeId);
-    }
+    // Always store explicitly so a user can pick Default for one friend even
+    // when the global default is another preset. Use clearFriendOverride to reset.
+    await prefs.setString(_friendThemeKey(friendId), themeId);
   }
 
   static Future<void> setDefaultTheme(String themeId) async {
@@ -347,6 +350,10 @@ class _ChatThemePickerContentState extends State<_ChatThemePickerContent> {
       if (_applyAll) {
         await ChatLocalPreferences.setDefaultTheme(ChatThemePreset.defaultId);
       }
+      final resolved =
+          await ChatLocalPreferences.loadThemeForFriend(widget.friendId);
+      if (mounted) Navigator.pop(context, resolved);
+      return;
     } else if (_applyAll) {
       await ChatLocalPreferences.setDefaultTheme(chosen.id);
       await ChatLocalPreferences.clearFriendOverride(widget.friendId);

@@ -1022,6 +1022,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     if (snapshot == null || !mounted) return;
     _customPomodoroFocusTargetMs = null;
     await preferences.remove(_pomodoroFocusTargetKey);
+    if (!mounted) return;
 
     final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     final remainingMs = snapshot.remainingAt(nowUtcMs);
@@ -1114,6 +1115,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             forceSave: true,
           );
       _customPomodoroFocusTargetMs = null;
+      if (!mounted) return;
       await ref.read(sharedPreferencesProvider).remove(_pomodoroFocusTargetKey);
       if (!mounted) return;
 
@@ -1255,6 +1257,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     _pomodoroBreakTicker?.cancel();
     _customPomodoroFocusTargetMs = null;
     await ref.read(sharedPreferencesProvider).remove(_pomodoroFocusTargetKey);
+    if (!mounted) return;
     setState(() {
       _isPomodoroBreak = false;
       _isLongBreak = false;

@@ -915,22 +915,22 @@ void _showPrivacyPolicy(BuildContext context) {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '100% Offline-First by Default',
+              'Offline-First by Default',
               style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
             Text(
-              'PageClock is built to respect your focus and privacy. Mobile apps (Android/iOS) run 100% offline with zero cloud synchronization, zero telemetry, and zero trackers. Web runs locally in Guest mode by default.',
+              'PageClock works locally in Guest mode with zero required account, zero ad trackers, and zero third-party analytics.',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
             Text(
-              'Optional Cloud Sync',
+              'Optional Cloud Sync, Friends & Ephemeral Calls',
               style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
             Text(
-              'Web users may optionally sign in using Google or email OTP (via Resend) to sync completed reading sessions across devices using Supabase Postgres. Running timers, visual themes, and settings stay strictly on your device.',
+              'On Android and Web you may optionally sign in using Google or email OTP to sync reading sessions and subjects via Supabase, connect with friends, exchange messages (with optional disappearing timers), and place ephemeral audio-only calls (zero call history stored in the database). Push notifications never include message bodies.',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 12),

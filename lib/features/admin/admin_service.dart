@@ -127,10 +127,12 @@ class AdminService {
 
   Future<bool> checkAccess() async {
     try {
-      final response = await _client.functions.invoke(
-        'admin-analytics',
-        body: {'action': 'access'},
-      );
+      final response = await _client.functions
+          .invoke(
+            'admin-analytics',
+            body: {'action': 'access'},
+          )
+          .timeout(const Duration(seconds: 12));
       return response.status == 200 &&
           response.data is Map &&
           response.data['isAdmin'] == true;
@@ -141,10 +143,12 @@ class AdminService {
   }
 
   Future<AdminDashboardData> loadDashboard() async {
-    final response = await _client.functions.invoke(
-      'admin-analytics',
-      body: {'action': 'dashboard'},
-    );
+    final response = await _client.functions
+        .invoke(
+          'admin-analytics',
+          body: {'action': 'dashboard'},
+        )
+        .timeout(const Duration(seconds: 25));
     if (response.status != 200 || response.data is! Map) {
       throw StateError('Admin analytics could not be loaded.');
     }
@@ -166,6 +170,10 @@ final adminAccessProvider = FutureProvider<bool>((ref) async {
 
 
 final adminDashboardProvider = FutureProvider.autoDispose<AdminDashboardData>((ref) {
+  final userId = ref.watch(authControllerProvider.select((state) => state.user?.id));
+  if (userId == null) {
+    throw StateError('Sign in to view admin analytics.');
+  }
   return ref.watch(adminServiceProvider).loadDashboard();
 });
 

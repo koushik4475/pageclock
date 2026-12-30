@@ -302,6 +302,7 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
     if (_activeFriendId() == sender) return;
     if (CallController.instance.hasActiveCall) return;
     if (!_notificationsEnabled()) return;
+    if (await ChatLocalPreferences.isFriendMuted(sender)) return;
 
     if (_isAndroid) {
       await NotificationService.showFriendMessageAlert(friendName: friendName);

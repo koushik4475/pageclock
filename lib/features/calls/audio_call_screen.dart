@@ -328,7 +328,7 @@ class AudioCallScreen extends StatelessWidget {
                                                       ? Icons.auto_awesome_rounded
                                                       : Icons.graphic_eq_rounded,
                                                   label: ctrl.noiseCancellation
-                                                      ? 'Noise off'
+                                                      ? 'NC On'
                                                       : 'Raw voice',
                                                   active:
                                                       ctrl.noiseCancellation,

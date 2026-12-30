@@ -492,7 +492,7 @@ class CallController extends ChangeNotifier {
   // Forwarded from the single `call-signal-<uid>` channel in IncomingCallListener.
   void onRingingAck(String? incomingRoom) {
     if (_disposing || isConnected) return;
-    if (incomingRoom != null && incomingRoom != roomName) return;
+    if (incomingRoom == null || incomingRoom.isEmpty || incomingRoom != roomName) return;
     _ringAckReceived = true;
     _stopRingRetry();
     if (phase == CallPhase.calling || phase == CallPhase.starting) {
@@ -503,7 +503,7 @@ class CallController extends ChangeNotifier {
 
   void onPeerAccepted(String? incomingRoom) {
     if (_disposing || isConnected) return;
-    if (incomingRoom != null && incomingRoom != roomName) return;
+    if (incomingRoom == null || incomingRoom.isEmpty || incomingRoom != roomName) return;
     _ringAckReceived = true;
     _stopRingRetry();
     _stopRingback();
@@ -525,7 +525,7 @@ class CallController extends ChangeNotifier {
 
   void onPeerBusy(String? incomingRoom) {
     if (_disposing) return;
-    if (incomingRoom != null && incomingRoom != roomName) return;
+    if (incomingRoom == null || incomingRoom.isEmpty || incomingRoom != roomName) return;
     _terminate(
       message: '$peerName is busy on another call.',
       notifyPeer: false,
@@ -534,7 +534,7 @@ class CallController extends ChangeNotifier {
 
   void onPeerEnded(String? incomingRoom, String? reason) {
     if (_disposing || !hasActiveCall) return;
-    if (incomingRoom != null && incomingRoom != roomName) return;
+    if (incomingRoom == null || incomingRoom.isEmpty || incomingRoom != roomName) return;
     _terminate(
       message: reason == 'declined' ? 'Call declined' : 'Call ended',
       notifyPeer: false,
@@ -830,15 +830,26 @@ class CallController extends ChangeNotifier {
     if (notifyPeer && pId != null && rName != null) {
       unawaited(CallService.endCall(peerId: pId, roomName: rName, reason: reason));
     }
-    if (cId != null && cId.isNotEmpty) {
-      unawaited(CallService.dismissCallKit(cId));
+    if ((cId != null && cId.isNotEmpty) || (rName != null && rName.isNotEmpty)) {
+      unawaited(CallService.dismissCallKit(
+        cId,
+        suppressDeclineEvent: true,
+        suppressEndEvent: true,
+        roomName: rName,
+      ));
     }
     final listener = _roomListener;
     _roomListener = null;
     final room = _room;
     _room = null;
-    _cleanupFuture = _cleanupRoom(listener, room);
-    unawaited(_cleanupFuture);
+    late final Future<void> cleanup;
+    cleanup = _cleanupRoom(listener, room).whenComplete(() {
+      if (identical(_cleanupFuture, cleanup)) {
+        _cleanupFuture = null;
+      }
+    });
+    _cleanupFuture = cleanup;
+    unawaited(cleanup);
 
     if (popScreen && wasVisible) {
       final nav = pageClockNavigatorKey.currentState;
@@ -868,20 +879,20 @@ class CallController extends ChangeNotifier {
   ) async {
     if (!kIsWeb) {
       try {
-        await WakelockPlus.disable();
+        await WakelockPlus.disable().timeout(const Duration(seconds: 2));
       } catch (_) {}
     }
     if (listener != null) {
       try {
-        await listener.dispose();
+        await listener.dispose().timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
     if (room != null) {
       try {
-        await room.disconnect();
+        await room.disconnect().timeout(const Duration(seconds: 4));
       } catch (_) {}
       try {
-        await room.dispose();
+        await room.dispose().timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
   }
