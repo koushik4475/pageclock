@@ -1,13 +1,16 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const allowed = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
+const configured = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
   .split(",")
   .map((v) => v.trim())
   .filter(Boolean); // exact origins only, fail-closed
+const allowed = configured.length > 0
+  ? configured
+  : ["https://pageclock.pages.dev"];
 
 const cors = (origin: string | null): Record<string, string> => {
   const headers: Record<string, string> = {
-    "Access-Control-Allow-Headers": "authorization, apikey, content-type",
+    "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Vary": "Origin",
   };

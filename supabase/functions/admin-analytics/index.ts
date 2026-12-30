@@ -1,9 +1,12 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const allowedOrigins = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
+const configuredOrigins = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
   .split(",")
   .map((v) => v.trim())
   .filter(Boolean);
+const allowedOrigins = configuredOrigins.length > 0
+  ? configuredOrigins
+  : ["https://pageclock.pages.dev"];
 
 const cors = (origin: string | null): Record<string, string> => {
   const headers: Record<string, string> = {
