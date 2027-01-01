@@ -282,6 +282,10 @@ void main() {
         ),
         findsOneWidget,
       );
+      ScaffoldMessenger.of(
+        tester.element(find.byType(TogglTimerScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
 
       // Tap Stop button in the running bottom bar.
       final stopButton = find.descendant(
@@ -306,6 +310,17 @@ void main() {
       await tester.tap(find.text('Keep focusing'));
       await tester.pumpAndSettle();
       expect(find.text('End Strict Focus early?'), findsNothing);
+      expect(stopButton, findsOneWidget);
+
+      // Confirming End session stops the timer cleanly (and clears periodic ticker).
+      await tester.tap(stopButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('End session'));
+      await tester.pumpAndSettle();
+      expect(find.text('End Strict Focus early?'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }
