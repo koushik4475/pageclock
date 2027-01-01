@@ -36,6 +36,7 @@ class AppSettings {
   final bool pomodoroAutoStart;
   final bool pomodoroAutoStartNextFocus;
   final bool pomodoroAllowOvertime;
+  final bool pomodoroStrictFocus;
   final int selectedTimerMode; // 0: List view, 1: Pomodoro
   final String lastSelectedProject;
   final int minSessionSeconds; // default 10 seconds
@@ -75,6 +76,7 @@ class AppSettings {
     this.pomodoroAutoStart = false,
     this.pomodoroAutoStartNextFocus = false,
     this.pomodoroAllowOvertime = false,
+    this.pomodoroStrictFocus = false,
     this.selectedTimerMode = 0,
     this.lastSelectedProject = 'General Focus',
     this.minSessionSeconds = 10,
@@ -115,6 +117,7 @@ class AppSettings {
     bool? pomodoroAutoStart,
     bool? pomodoroAutoStartNextFocus,
     bool? pomodoroAllowOvertime,
+    bool? pomodoroStrictFocus,
     int? selectedTimerMode,
     String? lastSelectedProject,
     int? minSessionSeconds,
@@ -156,6 +159,8 @@ class AppSettings {
           pomodoroAutoStartNextFocus ?? this.pomodoroAutoStartNextFocus,
       pomodoroAllowOvertime:
           pomodoroAllowOvertime ?? this.pomodoroAllowOvertime,
+      pomodoroStrictFocus:
+          pomodoroStrictFocus ?? this.pomodoroStrictFocus,
       selectedTimerMode: selectedTimerMode ?? this.selectedTimerMode,
       lastSelectedProject: lastSelectedProject ?? this.lastSelectedProject,
       minSessionSeconds: minSessionSeconds ?? this.minSessionSeconds,
@@ -198,6 +203,7 @@ class AppSettings {
       'pomodoroAutoStart': pomodoroAutoStart,
       'pomodoroAutoStartNextFocus': pomodoroAutoStartNextFocus,
       'pomodoroAllowOvertime': pomodoroAllowOvertime,
+      'pomodoroStrictFocus': pomodoroStrictFocus,
       'selectedTimerMode': selectedTimerMode,
       'lastSelectedProject': lastSelectedProject,
       'minSessionSeconds': minSessionSeconds,
@@ -241,6 +247,7 @@ class AppSettings {
       pomodoroAutoStartNextFocus:
           json['pomodoroAutoStartNextFocus'] as bool? ?? false,
       pomodoroAllowOvertime: json['pomodoroAllowOvertime'] as bool? ?? false,
+      pomodoroStrictFocus: json['pomodoroStrictFocus'] as bool? ?? false,
       selectedTimerMode: (json['selectedTimerMode'] as num?)?.toInt() ?? 0,
       lastSelectedProject: json['lastSelectedProject'] as String? ?? 'General Focus',
       minSessionSeconds: (json['minSessionSeconds'] as num?)?.toInt() ?? 10,

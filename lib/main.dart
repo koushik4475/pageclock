@@ -423,6 +423,23 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     final isTablet = width >= 720 && width < 1120;
 
     void navigateToTab(MainTab tab) {
+      final strictFocus = ref.read(settingsProvider).pomodoroStrictFocus;
+      final isRunning = ref.read(stopwatchProvider).isRunning;
+      if (strictFocus && isRunning && tab != MainTab.timer) {
+        if (ref.read(mainTabNavigationIndexProvider) != MainTab.timer.index) {
+          ref.read(mainTabNavigationIndexProvider.notifier).state =
+              MainTab.timer.index;
+        }
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              'Strict Focus active — pause or finish session to switch tabs',
+            ),
+          ),
+        );
+        return;
+      }
       ref.read(mainTabNavigationIndexProvider.notifier).state = tab.index;
     }
 

@@ -757,6 +757,22 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   }
 
   void _showProjectPicker(BuildContext context, List<String> availableProjects) {
+    final settings = ref.read(settingsProvider);
+    final stopwatch = ref.read(stopwatchProvider);
+    if (settings.pomodoroStrictFocus &&
+        stopwatch.isRunning &&
+        !_isPomodoroBreak) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Strict Focus active — finish or pause session before changing subject',
+            ),
+          ),
+        );
+      return;
+    }
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
     final selectedProject = ref.read(focusSelectedProjectProvider);
@@ -1035,7 +1051,32 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   Future<bool> _stopCurrentSession(BuildContext context) async {
     final state = ref.read(stopwatchProvider);
     if (state.currentSession == null) return false;
-    final minDurationMs = ref.read(settingsProvider).minSessionSeconds * 1000;
+    final settings = ref.read(settingsProvider);
+    if (settings.pomodoroStrictFocus &&
+        state.isRunning &&
+        !_isPomodoroBreak) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('End Strict Focus early?'),
+          content: const Text(
+            'Strict Focus is enabled. Are you sure you want to end this focus session early?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Keep focusing'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('End session'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true || !context.mounted) return false;
+    }
+    final minDurationMs = settings.minSessionSeconds * 1000;
     final notifier = ref.read(stopwatchProvider.notifier);
     // A timer left running overnight is not proof of continuous study.
     // Require an explicit decision instead of silently adding implausible hours.
@@ -2019,51 +2060,96 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             ),
           ),
           SizedBox(height: isCompactHeight ? 12 : 18),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: isSpecial1 ? Colors.white : colorScheme.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isSpecial1
-                    ? Special1Palette.inputBorder
-                    : colorScheme.outline.withValues(alpha: 0.35),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isSpecial1 ? Colors.white : colorScheme.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isSpecial1
+                        ? Special1Palette.inputBorder
+                        : colorScheme.outline.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Session $currentCycleSession of $totalCycleSessions',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isSpecial1
+                              ? Special1Palette.primaryText
+                              : colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      for (var i = 1; i <= totalCycleSessions; i++)
+                        Container(
+                          width: 7,
+                          height: 7,
+                          margin: EdgeInsets.only(left: i == 1 ? 0 : 4),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: i <= currentCycleSession
+                                ? (isSpecial1
+                                    ? Special1Palette.accentRose
+                                    : accent)
+                                : colorScheme.onSurface.withValues(alpha: 0.2),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Session $currentCycleSession of $totalCycleSessions',
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: isSpecial1
-                          ? Special1Palette.primaryText
-                          : colorScheme.onSurface,
+              if (settings.pomodoroStrictFocus)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (isSpecial1 ? Special1Palette.accentRose : accent)
+                        .withValues(alpha: isDark ? 0.16 : 0.10),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (isSpecial1 ? Special1Palette.accentRose : accent)
+                          .withValues(alpha: 0.35),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  for (var i = 1; i <= totalCycleSessions; i++)
-                    Container(
-                      width: 7,
-                      height: 7,
-                      margin: EdgeInsets.only(left: i == 1 ? 0 : 4),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: i <= currentCycleSession
-                            ? (isSpecial1
-                                ? Special1Palette.accentRose
-                                : accent)
-                            : colorScheme.onSurface.withValues(alpha: 0.2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 12,
+                        color: isSpecial1 ? Special1Palette.accentRose : accent,
                       ),
-                    ),
-                ],
-              ),
-            ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Strict',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color:
+                              isSpecial1 ? Special1Palette.accentRose : accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ),
           SizedBox(height: isCompactHeight ? 14 : 24),
 

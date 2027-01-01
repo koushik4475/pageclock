@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/engine/stopwatch_engine.dart';
 import '../../core/services/completion_sound_service.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/push_token_service.dart';
@@ -97,9 +98,14 @@ class _FriendMessageNotifierState extends State<FriendMessageNotifier>
   bool _notificationsEnabled() {
     if (!mounted) return false;
     try {
-      return ProviderScope.containerOf(context, listen: false)
-          .read(settingsProvider)
-          .notificationsEnabled;
+      final container = ProviderScope.containerOf(context, listen: false);
+      final settings = container.read(settingsProvider);
+      if (!settings.notificationsEnabled) return false;
+      final stopwatch = container.read(stopwatchProvider);
+      if (settings.pomodoroStrictFocus && stopwatch.isRunning) {
+        return false;
+      }
+      return true;
     } catch (_) {
       return false;
     }

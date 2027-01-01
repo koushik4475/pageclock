@@ -1,5 +1,20 @@
 import 'dart:async';
-import 'dart:js' as js;
+import 'dart:js_interop';
+
+@JS('navigator')
+external _Navigator? get _navigator;
+
+extension type _Navigator(JSObject _) implements JSObject {
+  external _LockManager? get locks;
+}
+
+extension type _LockManager(JSObject _) implements JSObject {
+  external JSPromise<JSAny?> request(
+    String name,
+    JSObject options,
+    JSFunction callback,
+  );
+}
 
 /// Web implementation of cross-tab leader election using Web Locks API.
 ///
@@ -14,30 +29,27 @@ class SyncWebLock {
     Future<T> Function() action,
   ) async {
     try {
-      if (js.context.hasProperty('navigator')) {
-        final nav = js.context['navigator'];
-        if (nav != null && nav.hasProperty('locks')) {
-          final locks = nav['locks'];
-          final completer = Completer<T?>();
-          final options = js.JsObject.jsify({'ifAvailable': true});
+      final locks = _navigator?.locks;
+      if (locks != null) {
+        final completer = Completer<T?>();
+        final options = {'ifAvailable': true}.jsify()! as JSObject;
 
-          void callback(dynamic lock) async {
-            if (lock == null) {
-              // Another tab is actively holding the sync lock
-              completer.complete(null);
-              return;
-            }
-            try {
-              final res = await action();
-              completer.complete(res);
-            } catch (e, st) {
-              completer.completeError(e, st);
-            }
+        void callback(JSAny? lock) {
+          if (lock == null) {
+            // Another tab is actively holding the sync lock
+            completer.complete(null);
+            return;
           }
-
-          locks.callMethod('request', [lockName, options, callback]);
-          return await completer.future;
+          unawaited(
+            action().then(
+              completer.complete,
+              onError: completer.completeError,
+            ),
+          );
         }
+
+        locks.request(lockName, options, callback.toJS);
+        return await completer.future;
       }
     } catch (_) {
       // Fallback

@@ -2199,6 +2199,7 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
   late bool _autoStart;
   late bool _autoStartNextFocus;
   late bool _allowOvertime;
+  late bool _strictFocus;
   bool _showValidationError = false;
 
   @override
@@ -2217,6 +2218,7 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
     _autoStart = settings.pomodoroAutoStart;
     _autoStartNextFocus = settings.pomodoroAutoStartNextFocus;
     _allowOvertime = settings.pomodoroAllowOvertime;
+    _strictFocus = settings.pomodoroStrictFocus;
   }
 
   @override
@@ -2250,6 +2252,7 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
         pomodoroAutoStart: _autoStart,
         pomodoroAutoStartNextFocus: _autoStartNextFocus,
         pomodoroAllowOvertime: _allowOvertime,
+        pomodoroStrictFocus: _strictFocus,
       ),
     );
   }
@@ -2328,6 +2331,15 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
               title: const Text('Flow overtime (count up past target)'),
               value: _allowOvertime,
               onChanged: (value) => setState(() => _allowOvertime = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Strict focus mode'),
+              subtitle: const Text(
+                'Lock tabs, project changes, and friend alerts during active focus',
+              ),
+              value: _strictFocus,
+              onChanged: (value) => setState(() => _strictFocus = value),
             ),
             const Text(
               'Enter any whole number of minutes. Focus: 1–180; breaks: 1–120.',

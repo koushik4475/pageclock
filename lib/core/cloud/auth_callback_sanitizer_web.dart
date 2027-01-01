@@ -1,4 +1,21 @@
-import 'dart:html' as html;
+import 'dart:js_interop';
+
+@JS('window.location')
+external _Location get _location;
+
+@JS('window.history')
+external _History get _history;
+
+extension type _Location(JSObject _) implements JSObject {
+  external String get hash;
+  external String get pathname;
+  external String get search;
+  external String get href;
+}
+
+extension type _History(JSObject _) implements JSObject {
+  external void replaceState(JSAny? data, String unused, String url);
+}
 
 /// Web implementation of URL sanitizer for PKCE and OAuth callbacks.
 ///
@@ -15,14 +32,14 @@ class AuthCallbackSanitizer {
   static String? sanitizeFragment() {
     if (_cachedFragment != null) return _cachedFragment;
     try {
-      final hash = html.window.location.hash;
+      final hash = _location.hash;
       if (hash.startsWith('#error') ||
           hash.startsWith('#access_token') ||
           hash.contains('error=') ||
           hash.contains('access_token=')) {
         _cachedFragment = hash.startsWith('#') ? hash.substring(1) : hash;
-        final cleanUrl = '${html.window.location.pathname}${html.window.location.search}';
-        html.window.history.replaceState(null, '', cleanUrl);
+        final cleanUrl = '${_location.pathname}${_location.search}';
+        _history.replaceState(null, '', cleanUrl);
         return _cachedFragment;
       }
     } catch (_) {
@@ -34,8 +51,7 @@ class AuthCallbackSanitizer {
   /// Removes PKCE authorization code (?code=...) from browser URL bar after exchange.
   static void cleanQueryParams() {
     try {
-      final location = html.window.location;
-      final uri = Uri.parse(location.href);
+      final uri = Uri.parse(_location.href);
       if (uri.queryParameters.containsKey('code') ||
           uri.queryParameters.containsKey('error') ||
           uri.queryParameters.containsKey('error_description')) {
@@ -47,7 +63,7 @@ class AuthCallbackSanitizer {
         final newUri = uri.replace(
           query: queryParams.isEmpty ? null : Uri(queryParameters: queryParams).query,
         );
-        html.window.history.replaceState(null, '', newUri.toString());
+        _history.replaceState(null, '', newUri.toString());
       }
     } catch (_) {
       // In case of restricted iframe/sandbox
