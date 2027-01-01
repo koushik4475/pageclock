@@ -72,7 +72,7 @@ void main() {
 
       // Verify Apple Mac Fliqlo Clock screen is presented
       expect(find.byType(AppleMacFlipClockScreen), findsOneWidget);
-      expect(find.text('Mac Wall Clock'), findsOneWidget);
+      expect(find.text('Wall Clock'), findsOneWidget);
 
       // Exit flip clock back to timer
       final closeFlip = find.byIcon(Icons.close_rounded);
