@@ -298,7 +298,7 @@ class ClockFaceView extends StatelessWidget {
         boxShadow: styleId == 'mac_flip' || styleId == 'nixie'
             ? [
                 BoxShadow(
-                  color: Colors.black.withOpacity(.28),
+                  color: Colors.black.withValues(alpha: .28),
                   blurRadius: compact ? 6 : 20,
                   offset: Offset(0, compact ? 2 : 10),
                 ),
@@ -313,7 +313,7 @@ class ClockFaceView extends StatelessWidget {
             Text(
               badge!,
               style: TextStyle(
-                color: foreground.withOpacity(.72),
+                color: foreground.withValues(alpha: .72),
                 fontSize: 12,
                 letterSpacing: 3,
                 fontWeight: FontWeight.w700,
@@ -375,10 +375,10 @@ class ClockFaceView extends StatelessWidget {
     decoration: BoxDecoration(
       color: const Color(0xFF17191F),
       borderRadius: BorderRadius.circular(compact ? 7 : 20),
-      border: Border.all(color: Colors.white.withOpacity(.12)),
+        border: Border.all(color: Colors.white.withValues(alpha: .14)),
       boxShadow: [
         BoxShadow(
-          color: Colors.black.withOpacity(.4),
+          color: Colors.black.withValues(alpha: .42),
           blurRadius: compact ? 4 : 20,
           offset: Offset(0, compact ? 2 : 8),
         ),
@@ -407,8 +407,32 @@ class ClockFaceView extends StatelessWidget {
         Positioned(
           left: 0,
           right: 0,
-          child: Container(height: 1, color: Colors.black.withOpacity(.55)),
+          child: Container(height: compact ? 1 : 2, color: Colors.black.withValues(alpha: .58)),
         ),
+        if (!compact) ...[
+          Positioned(
+            left: 0,
+            child: Container(
+              width: 5,
+              height: 16,
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: .65),
+                borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 0,
+            child: Container(
+              width: 5,
+              height: 16,
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: .65),
+                borderRadius: const BorderRadius.horizontal(left: Radius.circular(3)),
+              ),
+            ),
+          ),
+        ],
       ],
     ),
   );

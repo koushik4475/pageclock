@@ -1504,8 +1504,21 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     description: taskDescription,
                     projectName: selectedProject,
                     isSpecial1: isSpecial1,
+                    isBreak: _isPomodoroBreak,
+                    breakLabel: _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
+                    getBreakRemainingMs: () => _pomodoroBreakRemainingMs,
+                    isBreakRunning: () => _pomodoroBreakRunning,
+                    onSkipBreak: () => _skipPomodoroBreak(context),
                     onStop: (fullscreenContext) => _stopCurrentSession(fullscreenContext),
                     onTogglePlay: () {
+                      if (_isPomodoroBreak) {
+                        if (_pomodoroBreakRunning) {
+                          _pausePomodoroBreak();
+                        } else {
+                          _startPomodoroBreak(context);
+                        }
+                        return;
+                      }
                       if (ref.read(stopwatchProvider).status ==
                           StopwatchStatus.running) {
                         ref.read(stopwatchProvider.notifier).pause();
@@ -1517,6 +1530,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                           context,
                           project: selectedProject,
                           description: taskDescription,
+                          pomodoroFocusTargetMs: _selectedMode == 1
+                              ? settings.pomodoroFocusMinutes * 60000
+                              : null,
                         );
                       }
                     },
@@ -1718,8 +1734,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 .clamp(0.0, 1.0))
         : (stopwatchState.elapsedMs / targetMs).clamp(0.0, 1.0);
 
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final isCompactHeight = viewportHeight < 660;
     final ringSize =
-        (MediaQuery.sizeOf(context).height * 0.34).clamp(180.0, 250.0).toDouble();
+        (viewportHeight * (isCompactHeight ? 0.30 : 0.34)).clamp(160.0, 250.0).toDouble();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -1778,24 +1796,27 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 if (selectedProject != 'General Focus')
                   Padding(
                     padding: const EdgeInsets.only(left: 8, right: 2),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: accent.withOpacity(isDark ? 0.18 : 0.10),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 5,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 112),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: isDark ? 0.18 : 0.10),
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Text(
-                          selectedProject,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          child: Text(
+                            selectedProject,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                       ),
@@ -1815,7 +1836,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 44),
+          SizedBox(height: isCompactHeight ? 20 : 40),
 
           // Circular Ring Progress Timer (Tap to toggle play/pause)
           GestureDetector(
@@ -1925,7 +1946,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 32),
+          SizedBox(height: isCompactHeight ? 16 : 28),
 
           // Sound Toggle Button (Matching uploaded image light blue circle)
           if (isSpecial1)

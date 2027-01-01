@@ -22,6 +22,11 @@ class AppleMacFlipClockScreen extends ConsumerStatefulWidget {
   final String description;
   final String projectName;
   final bool isSpecial1;
+  final bool isBreak;
+  final String? breakLabel;
+  final int Function()? getBreakRemainingMs;
+  final bool Function()? isBreakRunning;
+  final VoidCallback? onSkipBreak;
   final Future<bool> Function(BuildContext context)? onStop;
   final VoidCallback? onTogglePlay;
 
@@ -31,6 +36,11 @@ class AppleMacFlipClockScreen extends ConsumerStatefulWidget {
     this.description = '',
     this.projectName = 'General Focus',
     this.isSpecial1 = false,
+    this.isBreak = false,
+    this.breakLabel,
+    this.getBreakRemainingMs,
+    this.isBreakRunning,
+    this.onSkipBreak,
     this.onStop,
     this.onTogglePlay,
   });
@@ -89,14 +99,22 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
         isOledBackdrop ? Colors.black : Theme.of(context).scaffoldBackgroundColor;
     final surfaceColor = isOledBackdrop
         ? const Color(0xFF141416)
-        : colorScheme.surface;
+        : colorScheme.surface.withValues(alpha: _usePastelBackdrop ? 0.92 : 1.0);
     final borderColor = isOledBackdrop
-        ? const Color(0xFF27272A)
-        : colorScheme.outline;
+        ? const Color(0xFF2E2E34)
+        : colorScheme.outline.withValues(alpha: 0.45);
     final primaryTextColor = isOledBackdrop ? Colors.white : colorScheme.onSurface;
     final mutedTextColor =
         isOledBackdrop ? Colors.white70 : colorScheme.onSurfaceVariant;
+    final controlAccent =
+        isOledBackdrop ? const Color(0xFF60A5FA) : colorScheme.primary;
+    final controlError =
+        isOledBackdrop ? const Color(0xFFFCA5A5) : colorScheme.error;
+    final controlErrorBorder =
+        isOledBackdrop ? const Color(0xFFEF4444).withValues(alpha: 0.65) : colorScheme.error.withValues(alpha: 0.4);
     final now = DateTime.now();
+    final viewport = MediaQuery.sizeOf(context);
+    final isCompactHeight = viewport.height < 480;
 
     final elapsedMs = stopwatchState.elapsedMs;
 
@@ -106,7 +124,7 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
     String? subBadge;
 
     if (_showWallClock) {
-      // 12-hour or 24-hour Mac Standby Flip Clock
+      // 12-hour or 24-hour Desk Standby Flip Clock
       int hour = now.hour;
       final isPm = hour >= 12;
       subBadge = isPm ? 'PM' : 'AM';
@@ -117,20 +135,28 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
       }
       leftVal = hour.toString().padLeft(2, '0');
       rightVal = now.minute.toString().padLeft(2, '0');
+    } else if (widget.isBreak && widget.getBreakRemainingMs != null) {
+      final remMs = widget.getBreakRemainingMs!().clamp(0, 86400000);
+      final totalSec = remMs ~/ 1000;
+      final m = totalSec ~/ 60;
+      final s = totalSec % 60;
+      subBadge = widget.breakLabel ?? 'BREAK';
+      leftVal = m.toString().padLeft(2, '0');
+      rightVal = s.toString().padLeft(2, '0');
     } else if (widget.targetMinutes != null) {
-      // Focus Countdown Mode (Target - Elapsed) or Counting Up if past target
+      // Focus Countdown Mode (Target - Elapsed) or Overtime if past target
       final targetMs = widget.targetMinutes! * 60 * 1000;
-      subBadge = 'FOCUS';
       final remainingMs = targetMs - elapsedMs;
 
       if (remainingMs >= 0) {
+        subBadge = 'FOCUS';
         final totalSec = remainingMs ~/ 1000;
         final m = totalSec ~/ 60;
         final s = totalSec % 60;
         leftVal = m.toString().padLeft(2, '0');
         rightVal = s.toString().padLeft(2, '0');
       } else {
-        // Overtime counter
+        subBadge = 'OVERTIME';
         final overtimeSec = (-remainingMs) ~/ 1000;
         final m = overtimeSec ~/ 60;
         final s = overtimeSec % 60;
@@ -153,8 +179,10 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
       }
     }
 
-    final isRunning = stopwatchState.isRunning;
-    final isPaused = stopwatchState.isPaused;
+    final isRunning = widget.isBreak
+        ? (widget.isBreakRunning?.call() ?? false)
+        : stopwatchState.isRunning;
+    final isPaused = !widget.isBreak && stopwatchState.isPaused;
 
     return Scaffold(
       backgroundColor: backgroundColor,
@@ -177,61 +205,89 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
             child: Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  padding: EdgeInsets.fromLTRB(
+                    isCompactHeight ? 12 : 18,
+                    isCompactHeight ? 4 : 8,
+                    isCompactHeight ? 12 : 18,
+                    isCompactHeight ? 2 : 8,
+                  ),
                   child: SizedBox(
                     width: double.infinity,
                     child: Wrap(
                       alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       runAlignment: WrapAlignment.start,
                       spacing: 12,
                       runSpacing: 8,
                       children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.close_rounded,
-                            color: mutedTextColor,
-                            size: 28,
+                        Material(
+                          color: surfaceColor,
+                          shape: CircleBorder(side: BorderSide(color: borderColor)),
+                          child: IconButton(
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: primaryTextColor,
+                              size: 22,
+                            ),
+                            tooltip: 'Exit fullscreen',
+                            onPressed: () => Navigator.pop(context),
                           ),
-                          tooltip: 'Exit fullscreen',
-                          onPressed: () => Navigator.pop(context),
                         ),
                         Wrap(
                           alignment: WrapAlignment.end,
                           crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 4,
-                          runSpacing: 4,
+                          spacing: 6,
+                          runSpacing: 6,
                           children: [
                             // Screen awake toggle
-                            IconButton(
-                              icon: Icon(
-                                _wakelockActive ? Icons.screen_lock_portrait_rounded : Icons.screen_lock_rotation_rounded,
-                                color: _wakelockActive
-                                    ? colorScheme.primary
-                                    : mutedTextColor,
-                                size: 20,
+                            Material(
+                              color: surfaceColor,
+                              shape: CircleBorder(side: BorderSide(color: borderColor)),
+                              child: IconButton(
+                                icon: Icon(
+                                  _wakelockActive
+                                      ? Icons.wb_sunny_rounded
+                                      : Icons.bedtime_outlined,
+                                  color: _wakelockActive
+                                      ? controlAccent
+                                      : mutedTextColor,
+                                  size: 19,
+                                ),
+                                tooltip: _wakelockActive
+                                    ? 'Keep screen awake: ON'
+                                    : 'Keep screen awake: OFF',
+                                onPressed: _toggleWakelock,
                               ),
-                              tooltip: _wakelockActive ? 'Screen keep-alive ON' : 'Screen keep-alive OFF',
-                              onPressed: _toggleWakelock,
                             ),
 
                             // Backdrop theme switcher if in special1
                             if (widget.isSpecial1)
-                              IconButton(
-                                icon: Icon(
-                                  _usePastelBackdrop ? Icons.dark_mode_outlined : Icons.palette_outlined,
-                                  color: primaryTextColor,
-                                  size: 20,
+                              Material(
+                                color: surfaceColor,
+                                shape: CircleBorder(side: BorderSide(color: borderColor)),
+                                child: IconButton(
+                                  icon: Icon(
+                                    _usePastelBackdrop
+                                        ? Icons.dark_mode_outlined
+                                        : Icons.palette_outlined,
+                                    color: primaryTextColor,
+                                    size: 19,
+                                  ),
+                                  tooltip: _usePastelBackdrop
+                                      ? 'Switch to OLED Black'
+                                      : 'Switch to Pastel',
+                                  onPressed: () => setState(
+                                    () => _usePastelBackdrop = !_usePastelBackdrop,
+                                  ),
                                 ),
-                                tooltip: _usePastelBackdrop ? 'Switch to OLED Black' : 'Switch to Pastel',
-                                onPressed: () => setState(() => _usePastelBackdrop = !_usePastelBackdrop),
                               ),
 
-                            // Mode Switcher: Focus Countdown / Stopwatch ⇄ Mac Wall Clock
+                            // Mode Switcher: Focus Countdown / Break / Stopwatch ⇄ Wall Clock
                             InkWell(
                               onTap: () => setState(() => _showWallClock = !_showWallClock),
                               borderRadius: BorderRadius.circular(20),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 decoration: BoxDecoration(
                                   color: surfaceColor,
                                   borderRadius: BorderRadius.circular(20),
@@ -245,16 +301,22 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                                   children: [
                                     Icon(
                                       _showWallClock
-                                          ? (widget.targetMinutes != null ? Icons.hourglass_empty_rounded : Icons.timer_outlined)
+                                          ? (widget.targetMinutes != null || widget.isBreak
+                                              ? Icons.hourglass_empty_rounded
+                                              : Icons.timer_outlined)
                                           : Icons.access_time_rounded,
                                       size: 14,
-                                      color: colorScheme.primary,
+                                      color: controlAccent,
                                     ),
                                     const SizedBox(width: 6),
                                     Text(
                                       _showWallClock
-                                          ? (widget.targetMinutes != null ? 'Focus Countdown' : 'Stopwatch')
-                                          : 'Mac Wall Clock',
+                                          ? (widget.isBreak
+                                              ? 'Break Timer'
+                                              : (widget.targetMinutes != null
+                                                  ? 'Focus Timer'
+                                                  : 'Stopwatch'))
+                                          : 'Wall Clock',
                                       style: TextStyle(
                                         color: primaryTextColor,
                                         fontSize: 12,
@@ -272,61 +334,105 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                   ),
                 ),
 
-                // Center: user-customizable Clock Studio face.
+                // Center: responsive Clock Studio face (never stretches excessively on desktop
+                // and scales smoothly on compact landscape phones!).
                 Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ClockFaceView(
-                            styleId: settings.clockStyleId,
-                            leftText: leftVal,
-                            rightText: rightVal,
-                            secondsText: now.second.toString().padLeft(2, '0'),
-                            badge: subBadge,
-                            accentColor: ClockFaceView.colorFromHex(settings.clockAccentColor),
-                            showSeconds: settings.clockShowSeconds && _showWallClock,
-                            showDate: settings.clockShowDate && _showWallClock,
-                            date: now,
-                            isDark: isDark,
+                  child: LayoutBuilder(
+                    builder: (context, area) {
+                      final showLabel = !_showWallClock &&
+                          (widget.description.isNotEmpty || widget.projectName.isNotEmpty);
+                      final maxClockHeight =
+                          (area.maxHeight - (showLabel ? 56 : 16)).clamp(120.0, 560.0);
+                      return Center(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isCompactHeight ? 16 : 20,
+                            vertical: isCompactHeight ? 4 : 12,
                           ),
-                          if (widget.description.isNotEmpty || widget.projectName.isNotEmpty) ...[
-                            const SizedBox(height: 20),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: surfaceColor,
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: borderColor),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(width: 6, height: 6, decoration: BoxDecoration(color: colorScheme.primary, shape: BoxShape.circle)),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      widget.description.isNotEmpty ? widget.description : widget.projectName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(color: primaryTextColor, fontSize: 13, fontWeight: FontWeight.w600),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: 680,
+                                  maxHeight: maxClockHeight,
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: SizedBox(
+                                    width: viewport.width < 680
+                                        ? (viewport.width - 40).clamp(240.0, 640.0)
+                                        : 640,
+                                    child: ClockFaceView(
+                                      styleId: settings.clockStyleId,
+                                      leftText: leftVal,
+                                      rightText: rightVal,
+                                      secondsText: now.second.toString().padLeft(2, '0'),
+                                      badge: subBadge,
+                                      accentColor: ClockFaceView.colorFromHex(settings.clockAccentColor),
+                                      showSeconds: settings.clockShowSeconds && _showWallClock,
+                                      showDate: settings.clockShowDate && _showWallClock,
+                                      date: now,
+                                      isDark: isDark,
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+                              if (showLabel) ...[
+                                SizedBox(height: isCompactHeight ? 8 : 18),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: surfaceColor,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: borderColor),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: controlAccent,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          widget.description.isNotEmpty
+                                              ? widget.description
+                                              : widget.projectName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: primaryTextColor,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
 
-                // Bottom Calm Controls: Pause / Resume and Stop
+                // Bottom Calm Controls: Pause / Resume and Stop (or Skip Break)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    isCompactHeight ? 6 : 12,
+                    16,
+                    isCompactHeight ? 10 : 20,
+                  ),
                   child: LayoutBuilder(
                     builder: (context, constraints) => Center(
                       child: ConstrainedBox(
@@ -369,7 +475,7 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.12),
+                            color: Colors.black.withValues(alpha: 0.14),
                             blurRadius: 8,
                             offset: const Offset(0, 2),
                           ),
@@ -397,7 +503,38 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                     ),
                   ),
 
-                  if (isRunning || isPaused) ...[
+                  if (widget.isBreak && widget.onSkipBreak != null) ...[
+                    InkWell(
+                      onTap: () {
+                        widget.onSkipBreak!();
+                        if (mounted) Navigator.maybePop(context);
+                      },
+                      borderRadius: BorderRadius.circular(30),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: surfaceColor,
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(color: borderColor, width: 1),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.skip_next_rounded, size: 18, color: controlAccent),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Skip break',
+                              style: TextStyle(
+                                color: primaryTextColor,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ] else if (isRunning || isPaused) ...[
                     // Stop Button
                     InkWell(
                       onTap: () async {
@@ -435,7 +572,7 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                                 ],
                               ),
                             );
-                            if (decision == null) return;
+                            if (decision == null || !mounted) return;
                             if (decision) {
                               await stopwatchNotifier.stop(
                                 minSessionDurationMs: minDurationMs,
@@ -459,22 +596,22 @@ class _AppleMacFlipClockScreenState extends ConsumerState<AppleMacFlipClockScree
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                         decoration: BoxDecoration(
-                          color: colorScheme.error.withOpacity(0.12),
+                          color: controlError.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(30),
                           border: Border.all(
-                            color: colorScheme.error.withOpacity(0.4),
+                            color: controlErrorBorder,
                             width: 1,
                           ),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.stop_rounded, size: 18, color: colorScheme.error),
+                            Icon(Icons.stop_rounded, size: 18, color: controlError),
                             const SizedBox(width: 6),
                             Text(
                               'Stop',
                               style: TextStyle(
-                                color: colorScheme.error,
+                                color: controlError,
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
                               ),
