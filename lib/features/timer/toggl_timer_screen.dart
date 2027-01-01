@@ -56,12 +56,16 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   bool _pomodoroBreakRunning = false;
   int? _customPomodoroFocusTargetMs;
   bool _pomodoroCompletionInProgress = false;
+  bool _isFlowOvertime = false;
+  bool _flowOvertimeChimePlayed = false;
   int _pomodoroCompletedFocusSessions = 0;
   int _pomodoroBreakDurationMs = 0;
   int _pomodoroBreakRemainingMs = 0;
   int? _pomodoroBreakEndsAtUtcMs;
   Timer? _pomodoroBreakTicker;
   Future<void> _pomodoroPersistenceQueue = Future<void>.value();
+  final ValueNotifier<FullscreenPomodoroState> _fullscreenStateNotifier =
+      ValueNotifier<FullscreenPomodoroState>(const FullscreenPomodoroState());
 
   static const _pomodoroBreakStateKey = 'pageclock_pomodoro_break_state_v1';
   static const _pomodoroCompletedSessionsKey = 'pageclock_pomodoro_completed_focus_sessions_v1';
@@ -105,8 +109,30 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   @override
   void dispose() {
     _pomodoroBreakTicker?.cancel();
+    _fullscreenStateNotifier.dispose();
     _taskController.dispose();
     super.dispose();
+  }
+
+  void _syncFullscreenState() {
+    if (!mounted) return;
+    final settings = ref.read(settingsProvider);
+    final targetMinutes = _customPomodoroFocusTargetMs != null
+        ? (_customPomodoroFocusTargetMs! ~/ 60000).clamp(1, 180)
+        : settings.pomodoroFocusMinutes;
+    final description = _taskController.text.trim();
+    final projectName = ref.read(focusSelectedProjectProvider);
+    _fullscreenStateNotifier.value = FullscreenPomodoroState(
+      isBreak: _isPomodoroBreak,
+      breakLabel: _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
+      targetMinutes: targetMinutes,
+      breakRemainingMs: _pomodoroBreakRemainingMs,
+      completedSessions: _pomodoroCompletedFocusSessions,
+      sessionsPerLongBreak: settings.pomodoroLongBreakInterval,
+      isFlowOvertime: _isFlowOvertime,
+      description: description.isEmpty ? null : description,
+      projectName: projectName,
+    );
   }
 
   Future<void> _showAddEntryModal(
@@ -867,10 +893,67 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
 
   void _setSelectedMode(int mode) {
     _triggerHaptic();
+    final settings = ref.read(settingsProvider);
+    final stopwatchState = ref.read(stopwatchProvider);
+    var initializedTargetMs = _customPomodoroFocusTargetMs;
+    if (mode == 1 &&
+        !_isPomodoroBreak &&
+        stopwatchState.currentSession != null &&
+        stopwatchState.status != StopwatchStatus.idle &&
+        initializedTargetMs == null) {
+      initializedTargetMs = settings.pomodoroFocusMinutes * 60000;
+      _customPomodoroFocusTargetMs = initializedTargetMs;
+      unawaited(
+        ref.read(sharedPreferencesProvider).setInt(
+              _pomodoroFocusTargetKey,
+              initializedTargetMs,
+            ),
+      );
+      if (stopwatchState.status == StopwatchStatus.running) {
+        final remainingMs = initializedTargetMs - stopwatchState.elapsedMs;
+        if (remainingMs > 0) {
+          final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+          unawaited(
+            NotificationService.instance.schedulePomodoroDeadline(
+              deadlineUtcMs: nowUtcMs + remainingMs,
+              isBreak: false,
+            ),
+          );
+        } else if (!settings.pomodoroAllowOvertime) {
+          unawaited(_completePomodoroFocus(context));
+        }
+      }
+    }
     setState(() => _selectedMode = mode);
+    _syncFullscreenState();
     ref.read(settingsProvider.notifier).update(
           (settings) => settings.copyWith(selectedTimerMode: mode),
         );
+  }
+
+  Future<void> _pauseFocusSession() async {
+    await ref.read(stopwatchProvider.notifier).pause();
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
+    _syncFullscreenState();
+  }
+
+  Future<void> _resumeFocusSession() async {
+    await ref.read(stopwatchProvider.notifier).resume();
+    final state = ref.read(stopwatchProvider);
+    final targetMs = _customPomodoroFocusTargetMs;
+    if (targetMs != null && targetMs > 0) {
+      final remainingMs = targetMs - state.elapsedMs;
+      if (remainingMs > 0) {
+        final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        unawaited(
+          NotificationService.instance.schedulePomodoroDeadline(
+            deadlineUtcMs: nowUtcMs + remainingMs,
+            isBreak: false,
+          ),
+        );
+      }
+    }
+    _syncFullscreenState();
   }
 
   Future<void> _startNewSession(BuildContext context, {
@@ -913,6 +996,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       note: description.trim().isEmpty ? null : description.trim(),
     );
     _pomodoroCompletionInProgress = false;
+    _isFlowOvertime = false;
+    _flowOvertimeChimePlayed = false;
     final effectivePomodoroTargetMs = pomodoroFocusTargetMs ??
         (_selectedMode == 1 ? settings.pomodoroFocusMinutes * 60000 : null);
     if (effectivePomodoroTargetMs != null && effectivePomodoroTargetMs > 0) {
@@ -921,18 +1006,30 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
         _pomodoroFocusTargetKey,
         effectivePomodoroTargetMs,
       );
+      final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      unawaited(
+        NotificationService.instance.schedulePomodoroDeadline(
+          deadlineUtcMs: nowUtcMs + effectivePomodoroTargetMs,
+          isBreak: false,
+        ),
+      );
       if (mounted) setState(() {});
     } else {
       await _clearPomodoroFocusTarget();
     }
+    _syncFullscreenState();
     _triggerHaptic();
   }
 
   Future<void> _clearPomodoroFocusTarget() async {
     _customPomodoroFocusTargetMs = null;
     _pomodoroCompletionInProgress = false;
+    _isFlowOvertime = false;
+    _flowOvertimeChimePlayed = false;
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
     await ref.read(sharedPreferencesProvider).remove(_pomodoroFocusTargetKey);
     if (mounted) setState(() {});
+    _syncFullscreenState();
   }
 
   Future<bool> _stopCurrentSession(BuildContext context) async {
@@ -1094,14 +1191,18 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     );
   }
 
-  Future<void> _completePomodoroFocus(BuildContext context) async {
+  Future<void> _completePomodoroFocus(
+    BuildContext context, {
+    bool forceComplete = false,
+  }) async {
     if (_pomodoroCompletionInProgress) return;
     final settings = ref.read(settingsProvider);
     final focusTargetMs =
         _customPomodoroFocusTargetMs ?? settings.pomodoroFocusMinutes * 60000;
     final current = ref.read(stopwatchProvider);
-    if (current.elapsedMs < focusTargetMs ||
-        current.status != StopwatchStatus.running ||
+    if ((!forceComplete && current.elapsedMs < focusTargetMs) ||
+        current.status == StopwatchStatus.idle ||
+        (!forceComplete && current.status != StopwatchStatus.running) ||
         _isPomodoroBreak) {
       return;
     }
@@ -1109,12 +1210,15 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     // Set the guard before the first await: several ticker updates can arrive
     // while the completed session is being persisted.
     _pomodoroCompletionInProgress = true;
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
     try {
       await ref.read(stopwatchProvider.notifier).stop(
             minSessionDurationMs: 0,
             forceSave: true,
           );
       _customPomodoroFocusTargetMs = null;
+      _isFlowOvertime = false;
+      _flowOvertimeChimePlayed = false;
       if (!mounted) return;
       await ref.read(sharedPreferencesProvider).remove(_pomodoroFocusTargetKey);
       if (!mounted) return;
@@ -1140,6 +1244,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
         _pomodoroBreakRemainingMs = _pomodoroBreakDurationMs;
         _pomodoroBreakRunning = false;
       });
+      _syncFullscreenState();
       await _persistPomodoroBreakState();
       if (!mounted) return;
 
@@ -1207,7 +1312,15 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       remainingMs: _pomodoroBreakRemainingMs,
     );
     setState(() => _pomodoroBreakRunning = true);
+    _syncFullscreenState();
     unawaited(_persistPomodoroBreakState());
+    unawaited(
+      NotificationService.instance.schedulePomodoroDeadline(
+        deadlineUtcMs: _pomodoroBreakEndsAtUtcMs!,
+        isBreak: true,
+        breakLabel: _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
+      ),
+    );
     _pomodoroBreakTicker = Timer.periodic(
       const Duration(seconds: 1),
       (timer) {
@@ -1232,6 +1345,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           _completePomodoroBreak(context);
         } else {
           setState(() => _pomodoroBreakRemainingMs = remaining);
+          _syncFullscreenState();
         }
       },
     );
@@ -1239,6 +1353,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
 
   void _pausePomodoroBreak() {
     _pomodoroBreakTicker?.cancel();
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
     final deadline = _pomodoroBreakEndsAtUtcMs;
     if (deadline != null) {
       _pomodoroBreakRemainingMs = PomodoroClock.remaining(
@@ -1249,13 +1364,17 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     }
     _pomodoroBreakEndsAtUtcMs = null;
     setState(() => _pomodoroBreakRunning = false);
+    _syncFullscreenState();
     unawaited(_persistPomodoroBreakState());
   }
 
   Future<void> _skipPomodoroBreak(BuildContext context) async {
     if (!_isPomodoroBreak) return;
     _pomodoroBreakTicker?.cancel();
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
     _customPomodoroFocusTargetMs = null;
+    _isFlowOvertime = false;
+    _flowOvertimeChimePlayed = false;
     await ref.read(sharedPreferencesProvider).remove(_pomodoroFocusTargetKey);
     if (!mounted) return;
     setState(() {
@@ -1266,6 +1385,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       _pomodoroBreakRemainingMs = 0;
       _pomodoroBreakEndsAtUtcMs = null;
     });
+    _syncFullscreenState();
     await _persistPomodoroBreakState();
     if (!mounted) return;
     final state = ref.read(stopwatchProvider);
@@ -1281,7 +1401,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
 
   void _completePomodoroBreak(BuildContext context) {
     final settings = ref.read(settingsProvider);
-    final autoStart = settings.pomodoroAutoStart;
+    final autoStart = settings.pomodoroAutoStartNextFocus;
+    unawaited(NotificationService.instance.cancelPomodoroDeadline());
     unawaited(NotificationService.showPomodoroComplete(
       settings,
       title: 'Break complete',
@@ -1291,7 +1412,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       HapticFeedback.mediumImpact();
       _playCompletionSoundWithFeedback(context, settings);
     }
-    if (!settings.pomodoroAutoStart) {
+    if (!autoStart) {
       unawaited(_showBreakCompleteDialog(context));
     }
     setState(() {
@@ -1301,7 +1422,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       _pomodoroBreakDurationMs = 0;
       _pomodoroBreakRemainingMs = 0;
       _pomodoroBreakEndsAtUtcMs = null;
+      _isFlowOvertime = false;
+      _flowOvertimeChimePlayed = false;
     });
+    _syncFullscreenState();
     unawaited(_persistPomodoroBreakState());
     final stopwatchState = ref.read(stopwatchProvider);
     if (autoStart &&
@@ -1431,23 +1555,40 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       unawaited(
         NotificationService.syncTimer(next, ref.read(settingsProvider)),
       );
+      _syncFullscreenState();
       if (_customPomodoroFocusTargetMs == null ||
           _isPomodoroBreak ||
           _pomodoroCompletionInProgress ||
           previous == null) return;
       final focusTargetMs = _customPomodoroFocusTargetMs!;
+      final currentSettings = ref.read(settingsProvider);
       // Check the current threshold rather than requiring a single crossing
       // event. This also completes sessions restored after the target elapsed
       // while the app was suspended or the timer view was not visible.
       if (next.elapsedMs >= focusTargetMs &&
           next.status == StopwatchStatus.running) {
-        unawaited(_completePomodoroFocus(context));
+        if (currentSettings.pomodoroAllowOvertime) {
+          if (!_flowOvertimeChimePlayed) {
+            _flowOvertimeChimePlayed = true;
+            if (mounted) {
+              setState(() => _isFlowOvertime = true);
+            }
+            if (currentSettings.pomodoroSoundEnabled) {
+              HapticFeedback.mediumImpact();
+              _playCompletionSoundWithFeedback(context, currentSettings);
+            }
+            _syncFullscreenState();
+          }
+        } else {
+          unawaited(_completePomodoroFocus(context));
+        }
       }
     });
     ref.listen<AppSettings>(settingsProvider, (previous, next) {
       unawaited(
         NotificationService.syncTimer(ref.read(stopwatchProvider), next),
       );
+      _syncFullscreenState();
       final reminderChanged = previous == null ||
           previous.notificationsEnabled != next.notificationsEnabled ||
           previous.smartDailyReminder != next.smartDailyReminder ||
@@ -1492,6 +1633,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             icon: Icon(Icons.fullscreen_rounded, color: headerIconColor),
             tooltip: 'Mac Retro Flip Clock Mode',
             onPressed: () {
+              _syncFullscreenState();
               Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -1508,6 +1650,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     breakLabel: _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
                     getBreakRemainingMs: () => _pomodoroBreakRemainingMs,
                     isBreakRunning: () => _pomodoroBreakRunning,
+                    stateListenable: _fullscreenStateNotifier,
                     onSkipBreak: () => _skipPomodoroBreak(context),
                     onStop: (fullscreenContext) => _stopCurrentSession(fullscreenContext),
                     onTogglePlay: () {
@@ -1521,10 +1664,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                       }
                       if (ref.read(stopwatchProvider).status ==
                           StopwatchStatus.running) {
-                        ref.read(stopwatchProvider.notifier).pause();
+                        unawaited(_pauseFocusSession());
                       } else if (ref.read(stopwatchProvider).status ==
                           StopwatchStatus.paused) {
-                        ref.read(stopwatchProvider.notifier).resume();
+                        unawaited(_resumeFocusSession());
                       } else {
                         _startNewSession(
                           context,
@@ -1575,7 +1718,7 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                     child: Container(
-                      height: 42,
+                      constraints: const BoxConstraints(minHeight: 42),
                       decoration: BoxDecoration(
                         color: isSpecial1
                             ? Colors.transparent
@@ -1590,6 +1733,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                               borderRadius: BorderRadius.circular(10),
                               child: Container(
                                 alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 10,
+                                ),
                                 decoration: _selectedMode == 0
                                     ? BoxDecoration(
                                         color: isSpecial1
@@ -1603,18 +1750,22 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                               ),
                                       )
                                     : null,
-                                child: Text(
-                                  'List view',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: _selectedMode == 0
-                                        ? (isSpecial1
-                                            ? Special1Palette.primaryText
-                                            : accent)
-                                        : (isSpecial1
-                                            ? Special1Palette.secondaryText
-                                            : colorScheme.onSurfaceVariant),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'List view',
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: _selectedMode == 0
+                                          ? (isSpecial1
+                                              ? Special1Palette.primaryText
+                                              : accent)
+                                          : (isSpecial1
+                                              ? Special1Palette.secondaryText
+                                              : colorScheme.onSurfaceVariant),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1626,6 +1777,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                               borderRadius: BorderRadius.circular(10),
                               child: Container(
                                 alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 10,
+                                ),
                                 decoration: _selectedMode == 1
                                     ? BoxDecoration(
                                         color: isSpecial1
@@ -1639,18 +1794,22 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                                               ),
                                       )
                                     : null,
-                                child: Text(
-                                  'Pomodoro',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: _selectedMode == 1
-                                        ? (isSpecial1
-                                            ? Special1Palette.primaryText
-                                            : accent)
-                                        : (isSpecial1
-                                            ? Special1Palette.secondaryText
-                                            : colorScheme.onSurfaceVariant),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'Pomodoro',
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: _selectedMode == 1
+                                          ? (isSpecial1
+                                              ? Special1Palette.primaryText
+                                              : accent)
+                                          : (isSpecial1
+                                              ? Special1Palette.secondaryText
+                                              : colorScheme.onSurfaceVariant),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1734,18 +1893,32 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 .clamp(0.0, 1.0))
         : (stopwatchState.elapsedMs / targetMs).clamp(0.0, 1.0);
 
+    final settings = ref.watch(settingsProvider);
+    final viewportWidth = MediaQuery.sizeOf(context).width;
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final isCompactHeight = viewportHeight < 660;
     final ringSize =
         (viewportHeight * (isCompactHeight ? 0.30 : 0.34)).clamp(160.0, 250.0).toDouble();
+    final totalCycleSessions = settings.pomodoroLongBreakInterval.clamp(1, 12);
+    final currentCycleSession = _isPomodoroBreak
+        ? (_pomodoroCompletedFocusSessions == 0
+            ? 1
+            : ((_pomodoroCompletedFocusSessions - 1) % totalCycleSessions) + 1)
+        : (_pomodoroCompletedFocusSessions % totalCycleSessions) + 1;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      padding: EdgeInsets.symmetric(
+        horizontal: viewportWidth < 360 ? 16 : 24,
+        vertical: 16,
+      ),
       child: Column(
         children: [
           // "I'm focusing on..." Input Pill
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: EdgeInsets.symmetric(
+              horizontal: viewportWidth < 360 ? 12 : 16,
+              vertical: 10,
+            ),
             decoration: BoxDecoration(
               color: isSpecial1 ? Colors.white : colorScheme.surface,
               borderRadius: BorderRadius.circular(14),
@@ -1769,8 +1942,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 Expanded(
                   child: TextField(
                     controller: _taskController,
-                    onChanged: (val) =>
-                        ref.read(focusTaskDescriptionProvider.notifier).state = val,
+                    onChanged: (val) {
+                      ref.read(focusTaskDescriptionProvider.notifier).state = val;
+                      _syncFullscreenState();
+                    },
                     style: TextStyle(
                       color: isSpecial1
                           ? Special1Palette.primaryText
@@ -1794,28 +1969,33 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   ),
                 ),
                 if (selectedProject != 'General Focus')
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8, right: 2),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 112),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: isDark ? 0.18 : 0.10),
-                          borderRadius: BorderRadius.circular(8),
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 6, right: 2),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: viewportWidth < 360 ? 84 : 112,
                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 5,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: isDark ? 0.18 : 0.10),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Text(
-                            selectedProject,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: accent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            child: Text(
+                              selectedProject,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                           ),
                         ),
@@ -1823,6 +2003,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     ),
                   ),
                 IconButton(
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                   icon: Icon(
                     Icons.local_offer_outlined,
                     size: 20,
@@ -1836,7 +2018,54 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
               ],
             ),
           ),
-          SizedBox(height: isCompactHeight ? 20 : 40),
+          SizedBox(height: isCompactHeight ? 12 : 18),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: isSpecial1 ? Colors.white : colorScheme.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isSpecial1
+                    ? Special1Palette.inputBorder
+                    : colorScheme.outline.withValues(alpha: 0.35),
+              ),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Session $currentCycleSession of $totalCycleSessions',
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: isSpecial1
+                          ? Special1Palette.primaryText
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  for (var i = 1; i <= totalCycleSessions; i++)
+                    Container(
+                      width: 7,
+                      height: 7,
+                      margin: EdgeInsets.only(left: i == 1 ? 0 : 4),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: i <= currentCycleSession
+                            ? (isSpecial1
+                                ? Special1Palette.accentRose
+                                : accent)
+                            : colorScheme.onSurface.withValues(alpha: 0.2),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          SizedBox(height: isCompactHeight ? 14 : 24),
 
           // Circular Ring Progress Timer (Tap to toggle play/pause)
           GestureDetector(
@@ -1848,9 +2077,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   _startPomodoroBreak(context);
                 }
               } else if (stopwatchState.status == StopwatchStatus.running) {
-                ref.read(stopwatchProvider.notifier).pause();
+                unawaited(_pauseFocusSession());
               } else if (stopwatchState.status == StopwatchStatus.paused) {
-                ref.read(stopwatchProvider.notifier).resume();
+                unawaited(_resumeFocusSession());
               } else {
                 _startNewSession(
                   context,
@@ -1883,19 +2112,23 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        _isPomodoroBreak
-                            ? (_isLongBreak ? 'LONG BREAK' : 'SHORT BREAK')
-                            : (isFocusOvertime
-                                ? 'OVERTIME'
-                                : (isSpecial1 ? 'Focus' : 'FOCUS INTERVAL')),
-                        style: TextStyle(
-                          fontSize: isSpecial1 ? 16 : 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: isSpecial1 ? 0.2 : 1.5,
-                          color: isSpecial1
-                              ? Special1Palette.primaryText
-                              : accent,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _isPomodoroBreak
+                              ? (_isLongBreak ? 'LONG BREAK' : 'SHORT BREAK')
+                              : (isFocusOvertime
+                                  ? (_isFlowOvertime ? 'FLOW OVERTIME' : 'OVERTIME')
+                                  : (isSpecial1 ? 'Focus' : 'FOCUS INTERVAL')),
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: isSpecial1 ? 16 : 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: isSpecial1 ? 0.2 : 1.5,
+                            color: isSpecial1
+                                ? Special1Palette.primaryText
+                                : accent,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -1919,25 +2152,29 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Text(
-                        _isPomodoroBreak
-                            ? (_pomodoroBreakRunning
-                                ? 'Break in progress'
-                                : 'Ready for a break?')
-                            : (isSpecial1
-                                ? (stopwatchState.status == StopwatchStatus.running
-                                    ? 'Focusing...'
-                                    : 'Ready?')
-                                : (stopwatchState.status == StopwatchStatus.running
-                                    ? 'SESSION ACTIVE'
-                                    : 'READY TO FOCUS')),
-                        style: TextStyle(
-                          fontSize: isSpecial1 ? 16 : 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: isSpecial1 ? 0.2 : 1.5,
-                          color: isSpecial1
-                              ? Special1Palette.secondaryText
-                              : accent,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _isPomodoroBreak
+                              ? (_pomodoroBreakRunning
+                                  ? 'Break in progress'
+                                  : 'Ready for a break?')
+                              : (isSpecial1
+                                  ? (stopwatchState.status == StopwatchStatus.running
+                                      ? 'Focusing...'
+                                      : 'Ready?')
+                                  : (stopwatchState.status == StopwatchStatus.running
+                                      ? 'SESSION ACTIVE'
+                                      : 'READY TO FOCUS')),
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: isSpecial1 ? 16 : 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: isSpecial1 ? 0.2 : 1.5,
+                            color: isSpecial1
+                                ? Special1Palette.secondaryText
+                                : accent,
+                          ),
                         ),
                       ),
                     ],
@@ -1981,9 +2218,11 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           const SizedBox(height: 20),
 
           // Big "Start session" Button
-          SizedBox(
-            width: double.infinity,
-            height: 52,
+          ConstrainedBox(
+            constraints: const BoxConstraints(
+              minWidth: double.infinity,
+              minHeight: 52,
+            ),
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: isSpecial1
@@ -2003,9 +2242,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     _startPomodoroBreak(context);
                   }
                 } else if (stopwatchState.status == StopwatchStatus.running) {
-                  ref.read(stopwatchProvider.notifier).pause();
+                  unawaited(_pauseFocusSession());
                 } else if (stopwatchState.status == StopwatchStatus.paused) {
-                  ref.read(stopwatchProvider.notifier).resume();
+                  unawaited(_resumeFocusSession());
                 } else {
                   _startNewSession(
                     context,
@@ -2015,22 +2254,38 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   );
                 }
               },
-              child: Text(
-                _isPomodoroBreak
-                    ? (_pomodoroBreakRunning ? 'Pause break' : 'Start break')
-                    : (stopwatchState.status == StopwatchStatus.running
-                        ? 'Pause session'
-                        : (stopwatchState.status == StopwatchStatus.paused
-                            ? 'Resume session'
-                            : 'Start session')),
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: isSpecial1 ? Special1Palette.primaryText : colorScheme.onPrimary,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _isPomodoroBreak
+                      ? (_pomodoroBreakRunning ? 'Pause break' : 'Start break')
+                      : (stopwatchState.status == StopwatchStatus.running
+                          ? 'Pause session'
+                          : (stopwatchState.status == StopwatchStatus.paused
+                              ? 'Resume session'
+                              : 'Start session')),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: isSpecial1 ? Special1Palette.primaryText : colorScheme.onPrimary,
+                  ),
                 ),
               ),
             ),
           ),
+          if (isFocusOvertime && settings.pomodoroAllowOvertime) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.coffee_rounded),
+                label: const Text('Take break'),
+                onPressed: () =>
+                    _completePomodoroFocus(context, forceComplete: true),
+              ),
+            ),
+          ],
           if (_isPomodoroBreak) ...[
             const SizedBox(height: 12),
             SizedBox(
@@ -2048,7 +2303,10 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           // "Pomodoro settings ▶" Link
           TextButton(
             onPressed: () => _startCustomPomodoro(context),
-            child: const Text('Set custom focus time'),
+            child: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('Set custom focus time', maxLines: 1),
+            ),
           ),
           TextButton(
             onPressed: () {
@@ -2057,24 +2315,28 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                 MaterialPageRoute(builder: (_) => const TogglSettingsScreen()),
               );
             },
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Pomodoro settings',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: isSpecial1
-                        ? Special1Palette.primaryText
-                        : accent,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Pomodoro settings',
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: isSpecial1
+                          ? Special1Palette.primaryText
+                          : accent,
+                    ),
                   ),
-                ),
-                if (isSpecial1) ...[
-                  const SizedBox(width: 4),
-                  const Icon(Icons.arrow_right_rounded, size: 20, color: Special1Palette.primaryText),
+                  if (isSpecial1) ...[
+                    const SizedBox(width: 4),
+                    const Icon(Icons.arrow_right_rounded, size: 20, color: Special1Palette.primaryText),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],
@@ -2119,14 +2381,19 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
-                        style: TextStyle(
-                          color: accent,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1,
+                      Expanded(
+                        child: Text(
+                          _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         _formatElapsed(_pomodoroBreakRemainingMs),
                         style: const TextStyle(
@@ -2150,15 +2417,23 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                               ? Icons.pause_rounded
                               : Icons.play_arrow_rounded,
                         ),
-                        label: Text(
-                          _pomodoroBreakRunning ? 'Pause break' : 'Start break',
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _pomodoroBreakRunning ? 'Pause break' : 'Start break',
+                            maxLines: 1,
+                          ),
                         ),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => _skipPomodoroBreak(context),
                         icon: const Icon(Icons.skip_next_rounded),
-                        label: Text(
-                          _isLongBreak ? 'Skip long break' : 'Skip short break',
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _isLongBreak ? 'Skip long break' : 'Skip short break',
+                            maxLines: 1,
+                          ),
                         ),
                       ),
                     ],
@@ -2191,14 +2466,19 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Daily focus goal',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: colorScheme.onSurface,
+                        Expanded(
+                          child: Text(
+                            'Daily focus goal',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.onSurface,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Text(
                           '$percent%',
                           style: TextStyle(
@@ -2249,22 +2529,31 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'TODAY',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.0,
-                  color: colorScheme.onSurface,
+              Expanded(
+                child: Text(
+                  'TODAY',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.0,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
               ),
-              Text(
-                AppFormatters.formatDuration(todayTotalMs, format: durationFormat),
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: colorScheme.onSurfaceVariant,
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  AppFormatters.formatDuration(todayTotalMs, format: durationFormat),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -2321,10 +2610,14 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
                           ? Icons.play_arrow_rounded
                           : Icons.timer_rounded,
                     ),
-                    label: Text(
-                      stopwatchState.status == StopwatchStatus.idle
-                          ? 'Start focus session'
-                          : 'View active session',
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        stopwatchState.status == StopwatchStatus.idle
+                            ? 'Start focus session'
+                            : 'View active session',
+                        maxLines: 1,
+                      ),
                     ),
                   ),
                 ],
@@ -2891,24 +3184,51 @@ class _CustomFocusDurationDialogState
 
   @override
   Widget build(BuildContext context) {
+    const presets = [15, 25, 45, 60, 90];
     return AlertDialog(
       title: const Text('Custom focus duration'),
-      content: TextField(
-        controller: _minutesController,
-        autofocus: true,
-        keyboardType: TextInputType.number,
-        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-        onChanged: (_) {
-          if (_errorText != null) {
-            setState(() => _errorText = null);
-          }
-        },
-        decoration: InputDecoration(
-          labelText: 'Minutes',
-          errorText: _errorText,
-          border: const OutlineInputBorder(),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: presets
+                  .map(
+                    (minutes) => ActionChip(
+                      label: Text('${minutes}m'),
+                      onPressed: () {
+                        _minutesController.text = '$minutes';
+                        if (_errorText != null) {
+                          setState(() => _errorText = null);
+                        }
+                      },
+                    ),
+                  )
+                  .toList(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _minutesController,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+              decoration: InputDecoration(
+                labelText: 'Minutes',
+                errorText: _errorText,
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _start(),
+            ),
+          ],
         ),
-        onSubmitted: (_) => _start(),
       ),
       actions: [
         TextButton(

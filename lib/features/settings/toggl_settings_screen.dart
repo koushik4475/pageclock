@@ -2197,6 +2197,8 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
   late final TextEditingController _longController;
   late int _longBreakInterval;
   late bool _autoStart;
+  late bool _autoStartNextFocus;
+  late bool _allowOvertime;
   bool _showValidationError = false;
 
   @override
@@ -2213,6 +2215,8 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
     _longBreakInterval =
         settings.pomodoroLongBreakInterval.clamp(2, 10).toInt();
     _autoStart = settings.pomodoroAutoStart;
+    _autoStartNextFocus = settings.pomodoroAutoStartNextFocus;
+    _allowOvertime = settings.pomodoroAllowOvertime;
   }
 
   @override
@@ -2244,6 +2248,8 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
         pomodoroLongBreakMinutes: longBreak,
         pomodoroLongBreakInterval: _longBreakInterval,
         pomodoroAutoStart: _autoStart,
+        pomodoroAutoStartNextFocus: _autoStartNextFocus,
+        pomodoroAllowOvertime: _allowOvertime,
       ),
     );
   }
@@ -2307,9 +2313,21 @@ class _PomodoroSettingsDialogState extends State<_PomodoroSettingsDialog> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Auto-start next interval'),
+              title: const Text('Auto-start breaks'),
               value: _autoStart,
               onChanged: (value) => setState(() => _autoStart = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Auto-start next focus'),
+              value: _autoStartNextFocus,
+              onChanged: (value) => setState(() => _autoStartNextFocus = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Flow overtime (count up past target)'),
+              value: _allowOvertime,
+              onChanged: (value) => setState(() => _allowOvertime = value),
             ),
             const Text(
               'Enter any whole number of minutes. Focus: 1–180; breaks: 1–120.',
