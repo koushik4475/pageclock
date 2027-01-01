@@ -10,11 +10,14 @@ import '../settings/app_settings.dart';
 class NotificationService {
   NotificationService._();
 
+  static final NotificationService instance = NotificationService._();
+
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   static const _timerId = 4242;
   static const _reminderId = 4243;
   static const _pomodoroId = 4244;
+  static const _pomodoroDeadlineId = 1007;
   static const _msgIdBase = 100000;
   static const _reqIdBase = 200000;
   static const _alertRange = 50000;
@@ -429,6 +432,61 @@ class NotificationService {
     if (_initialized) await _plugin.cancel(_reminderId);
   }
 
+  Future<void> schedulePomodoroDeadline({
+    required int deadlineUtcMs,
+    required bool isBreak,
+    String? breakLabel,
+  }) async {
+    if (!_android || !_initialized) return;
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (android == null || await android.areNotificationsEnabled() == false) {
+        return;
+      }
+      await _ensureTimezone();
+      final scheduled = tz.TZDateTime.fromMillisecondsSinceEpoch(
+        tz.local,
+        deadlineUtcMs,
+      );
+      if (!scheduled.isAfter(tz.TZDateTime.now(tz.local))) return;
+      final isLong = breakLabel?.toLowerCase().contains('long') == true;
+      final title = isBreak ? 'Break complete' : 'Focus session complete';
+      final body = isBreak
+          ? 'Ready for another focus session?'
+          : 'Time for a ${isLong ? 'long' : 'short'} break.';
+      await _plugin.zonedSchedule(
+        _pomodoroDeadlineId,
+        title,
+        body,
+        scheduled,
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'pageclock_pomodoro',
+            'Pomodoro alerts',
+            channelDescription: 'Focus and break completion notifications.',
+            importance: Importance.high,
+            priority: Priority.high,
+            category: AndroidNotificationCategory.reminder,
+            autoCancel: true,
+          ),
+        ),
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      );
+    } catch (e) {
+      debugPrint('[NotificationService] schedulePomodoroDeadline failed: $e');
+    }
+  }
+
+  Future<void> cancelPomodoroDeadline() async {
+    if (!_android || !_initialized) return;
+    try {
+      await _plugin.cancel(_pomodoroDeadlineId);
+    } catch (e) {
+      debugPrint('[NotificationService] cancelPomodoroDeadline failed: $e');
+    }
+  }
+
   static Future<void> disableNotifications() async {
     if (!_initialized) return;
     _lastTimerState = 'inactive';
@@ -437,6 +495,7 @@ class NotificationService {
     await android?.stopForegroundService();
     await _plugin.cancel(_reminderId);
     await _plugin.cancel(_pomodoroId);
+    await _plugin.cancel(_pomodoroDeadlineId);
     for (final id in _activeFriendAlertIds.toList()) {
       await _plugin.cancel(id);
     }

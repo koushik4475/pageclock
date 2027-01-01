@@ -7,7 +7,7 @@ class ClockFaceView extends StatelessWidget {
   final String styleId, leftText, rightText, secondsText;
   final String? badge;
   final Color accentColor;
-  final bool showSeconds, showDate, isDark, compact;
+  final bool showSeconds, showDate, isDark, compact, useTimerValues;
   final DateTime date;
 
   const ClockFaceView({
@@ -23,6 +23,7 @@ class ClockFaceView extends StatelessWidget {
     required this.date,
     required this.isDark,
     this.compact = false,
+    this.useTimerValues = false,
   });
 
   // Existing IDs are intentionally retained. New faces are additive.
@@ -93,6 +94,9 @@ class ClockFaceView extends StatelessWidget {
     final dateLabel = _weekday(date.weekday) + '  ' +
         date.day.toString().padLeft(2, '0') + ' ' + _month(date.month);
     final displayTime = showSeconds ? time + ':' + secondsText : time;
+    final effectiveDate = useTimerValues
+        ? _timerDateFromText(date, leftText, rightText)
+        : date;
     final classic = classicStyleIds.contains(styleId);
     final palette = _classicPalette(styleId, isDark);
     final usePaletteAccent =
@@ -144,7 +148,7 @@ class ClockFaceView extends StatelessWidget {
             height: classicDialSize,
             child: CustomPaint(
               painter: _ClassicAnalogClockPainter(
-                date: date,
+                date: effectiveDate,
                 styleId: styleId,
                 foreground: foreground,
                 accent: faceAccent,
@@ -154,79 +158,133 @@ class ClockFaceView extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 2 : 12),
-          Text(
-            displayTime,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: foreground,
-              fontSize: compact ? 15 : 38,
-              fontWeight: FontWeight.w700,
-              letterSpacing: compact ? -0.5 : -1.2,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              displayTime,
+              maxLines: 1,
+              softWrap: false,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: foreground,
+                fontSize: compact ? 15 : 38,
+                fontWeight: FontWeight.w700,
+                letterSpacing: compact ? -0.5 : -1.2,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
       );
     } else if (styleId == 'analog') {
-      face = SizedBox(
+      final dial = SizedBox(
         width: classicDialSize,
         height: classicDialSize,
         child: CustomPaint(
           painter: _AnalogClockPainter(
-            date: date,
+            date: effectiveDate,
             foreground: foreground,
             accent: accentColor,
           ),
         ),
       );
+      face = useTimerValues
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                dial,
+                SizedBox(height: compact ? 2 : 10),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    time,
+                    maxLines: 1,
+                    softWrap: false,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: compact ? 14 : 32,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: compact ? -0.5 : -1.0,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : dial;
     } else if (styleId == 'binary') {
-      face = Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            'HOUR  ' + date.hour.toRadixString(2).padLeft(5, '0'),
-            style: TextStyle(
-              color: foreground,
-              fontFamily: 'monospace',
-              fontSize: compact ? 10 : 20,
+      final leftVal =
+          (int.tryParse(leftText.replaceAll('+', '').trim()) ?? 0).clamp(0, 999);
+      final rightVal =
+          (int.tryParse(rightText.replaceAll('+', '').trim()) ?? 0).clamp(0, 99);
+      final topRow = useTimerValues
+          ? 'MIN   ${leftVal.toRadixString(2).padLeft(leftVal > 63 ? 7 : 6, '0')}'
+          : 'HOUR  ${date.hour.toRadixString(2).padLeft(5, '0')}';
+      final bottomRow = useTimerValues
+          ? 'SEC   ${rightVal.toRadixString(2).padLeft(6, '0')}'
+          : 'MIN   ${date.minute.toRadixString(2).padLeft(6, '0')}';
+      face = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              topRow,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: foreground,
+                fontFamily: 'monospace',
+                fontSize: compact ? 10 : 20,
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'MIN   ' + date.minute.toRadixString(2).padLeft(6, '0'),
-            style: TextStyle(
-              color: foreground,
-              fontFamily: 'monospace',
-              fontSize: compact ? 10 : 20,
+            const SizedBox(height: 8),
+            Text(
+              bottomRow,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: foreground,
+                fontFamily: 'monospace',
+                fontSize: compact ? 10 : 20,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     } else if (styleId == 'editorial') {
-      face = Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            leftText,
-            style: TextStyle(
-              color: foreground,
-              fontSize: compact ? 28 : 92,
-              fontWeight: FontWeight.w300,
-              height: .92,
-              fontFeatures: const [FontFeature.tabularFigures()],
+      face = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              leftText,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: foreground,
+                fontSize: compact ? 28 : 92,
+                fontWeight: FontWeight.w300,
+                height: .92,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-          Text(
-            rightText,
-            style: TextStyle(
-              color: foreground,
-              fontSize: compact ? 28 : 92,
-              fontWeight: FontWeight.w800,
-              height: .92,
-              fontFeatures: const [FontFeature.tabularFigures()],
+            Text(
+              rightText,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: foreground,
+                fontSize: compact ? 28 : 92,
+                fontWeight: FontWeight.w800,
+                height: .92,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     } else if (styleId == 'mac_flip') {
       face = FittedBox(
@@ -310,13 +368,18 @@ class ClockFaceView extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (badge != null && !compact)
-            Text(
-              badge!,
-              style: TextStyle(
-                color: foreground.withValues(alpha: .72),
-                fontSize: 12,
-                letterSpacing: 3,
-                fontWeight: FontWeight.w700,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                badge!,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: foreground.withValues(alpha: .72),
+                  fontSize: 12,
+                  letterSpacing: 3,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           if (badge != null && !compact) const SizedBox(height: 12),
@@ -349,19 +412,32 @@ class ClockFaceView extends StatelessWidget {
             face,
           if (showDate && !compact) ...[
             const SizedBox(height: 18),
-            Text(
-              dateLabel,
-              style: TextStyle(
-                color: foreground.withOpacity(.7),
-                letterSpacing: 2,
-                fontSize: 13,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                dateLabel,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: foreground.withOpacity(.7),
+                  letterSpacing: 2,
+                  fontSize: 13,
+                ),
               ),
             ),
           ],
           if (showSeconds && styleId == 'mac_flip' && !compact)
             Padding(
               padding: const EdgeInsets.only(top: 12),
-              child: Text(secondsText, style: TextStyle(color: accentColor, fontSize: 24)),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  secondsText,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(color: accentColor, fontSize: 24),
+                ),
+              ),
             ),
         ],
       ),
@@ -489,6 +565,19 @@ class ClockFaceView extends StatelessWidget {
           bezel: const Color(0xFFB8B1A5),
         );
     }
+  }
+
+  static DateTime _timerDateFromText(DateTime base, String leftText, String rightText) {
+    final leftVal = int.tryParse(leftText.replaceAll('+', '').trim()) ?? 0;
+    final rightVal = int.tryParse(rightText.replaceAll('+', '').trim()) ?? 0;
+    return DateTime(
+      base.year,
+      base.month,
+      base.day,
+      (leftVal ~/ 60) % 12,
+      leftVal % 60,
+      rightVal % 60,
+    );
   }
 
   static String _weekday(int day) => const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day - 1];

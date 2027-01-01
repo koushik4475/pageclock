@@ -34,6 +34,8 @@ class AppSettings {
   final String completionSoundCustomPath;
   final String completionSoundCustomData;
   final bool pomodoroAutoStart;
+  final bool pomodoroAutoStartNextFocus;
+  final bool pomodoroAllowOvertime;
   final int selectedTimerMode; // 0: List view, 1: Pomodoro
   final String lastSelectedProject;
   final int minSessionSeconds; // default 10 seconds
@@ -71,6 +73,8 @@ class AppSettings {
     this.completionSoundCustomPath = '',
     this.completionSoundCustomData = '',
     this.pomodoroAutoStart = false,
+    this.pomodoroAutoStartNextFocus = false,
+    this.pomodoroAllowOvertime = false,
     this.selectedTimerMode = 0,
     this.lastSelectedProject = 'General Focus',
     this.minSessionSeconds = 10,
@@ -109,6 +113,8 @@ class AppSettings {
     String? completionSoundCustomPath,
     String? completionSoundCustomData,
     bool? pomodoroAutoStart,
+    bool? pomodoroAutoStartNextFocus,
+    bool? pomodoroAllowOvertime,
     int? selectedTimerMode,
     String? lastSelectedProject,
     int? minSessionSeconds,
@@ -146,6 +152,10 @@ class AppSettings {
       completionSoundCustomPath: completionSoundCustomPath ?? this.completionSoundCustomPath,
       completionSoundCustomData: completionSoundCustomData ?? this.completionSoundCustomData,
       pomodoroAutoStart: pomodoroAutoStart ?? this.pomodoroAutoStart,
+      pomodoroAutoStartNextFocus:
+          pomodoroAutoStartNextFocus ?? this.pomodoroAutoStartNextFocus,
+      pomodoroAllowOvertime:
+          pomodoroAllowOvertime ?? this.pomodoroAllowOvertime,
       selectedTimerMode: selectedTimerMode ?? this.selectedTimerMode,
       lastSelectedProject: lastSelectedProject ?? this.lastSelectedProject,
       minSessionSeconds: minSessionSeconds ?? this.minSessionSeconds,
@@ -186,6 +196,8 @@ class AppSettings {
       'completionSoundCustomPath': completionSoundCustomPath,
       'completionSoundCustomData': completionSoundCustomData,
       'pomodoroAutoStart': pomodoroAutoStart,
+      'pomodoroAutoStartNextFocus': pomodoroAutoStartNextFocus,
+      'pomodoroAllowOvertime': pomodoroAllowOvertime,
       'selectedTimerMode': selectedTimerMode,
       'lastSelectedProject': lastSelectedProject,
       'minSessionSeconds': minSessionSeconds,
@@ -226,6 +238,9 @@ class AppSettings {
       completionSoundCustomPath: json['completionSoundCustomPath'] as String? ?? '',
       completionSoundCustomData: json['completionSoundCustomData'] as String? ?? '',
       pomodoroAutoStart: json['pomodoroAutoStart'] as bool? ?? false,
+      pomodoroAutoStartNextFocus:
+          json['pomodoroAutoStartNextFocus'] as bool? ?? false,
+      pomodoroAllowOvertime: json['pomodoroAllowOvertime'] as bool? ?? false,
       selectedTimerMode: (json['selectedTimerMode'] as num?)?.toInt() ?? 0,
       lastSelectedProject: json['lastSelectedProject'] as String? ?? 'General Focus',
       minSessionSeconds: (json['minSessionSeconds'] as num?)?.toInt() ?? 10,
