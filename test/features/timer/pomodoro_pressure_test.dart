@@ -318,8 +318,14 @@ void main() {
       await tester.tap(find.text('End session'));
       await tester.pumpAndSettle();
       expect(find.text('End Strict Focus early?'), findsNothing);
+      if (find.text('Discard').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Discard'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Start session'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
       await tester.pump();
     },
   );
