@@ -1797,7 +1797,7 @@ class _TogglSettingsScreenState extends ConsumerState<TogglSettingsScreen> {
     var selectedCategory = ClockFaceView.categoryFor(selectedStyle);
     const colors = ['#F5A623', '#FF5C8A', '#43D9AD', '#64B5FF', '#C084FC', '#F4F1E8', '#FF4D4D'];
     final previewDate = DateTime.now();
-    final isNarrow = MediaQuery.of(context).size.width < 600;
+    final isNarrow = MediaQuery.sizeOf(context).width < 600;
 
     await showDialog<void>(
       context: context,

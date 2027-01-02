@@ -62,15 +62,15 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
     // Scroll to current hour on open
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
       final hour = DateTime.now().hour;
-      final targetScroll = (hour * 60.0).clamp(0.0, 24 * 60.0);
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          targetScroll,
-          duration: const Duration(milliseconds: 600),
-          curve: Curves.easeOutCubic,
-        );
-      }
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      final targetScroll = (hour * 60.0).clamp(0.0, maxExtent);
+      _scrollController.animateTo(
+        targetScroll,
+        duration: const Duration(milliseconds: 600),
+        curve: Curves.easeOutCubic,
+      );
     });
   }
 

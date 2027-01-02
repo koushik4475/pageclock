@@ -601,67 +601,76 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
                     ],
                   ),
                   const SizedBox(height: 36),
-                  Text(
-                    'WORKSPACE',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.4,
-                      color: colors.onSurfaceVariant,
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'WORKSPACE',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.4,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _buildSidebarItem(
+                            MainTab.dashboard.label,
+                            MainTab.dashboard.selectedIcon,
+                            currentTab == MainTab.dashboard,
+                            colors,
+                            () => navigateToTab(MainTab.dashboard),
+                          ),
+                          _buildSidebarItem(
+                            MainTab.timer.label,
+                            MainTab.timer.icon,
+                            currentTab == MainTab.timer,
+                            colors,
+                            () => navigateToTab(MainTab.timer),
+                          ),
+                          if (authUser != null)
+                            _buildSidebarItem(
+                              'Notifications',
+                              Icons.notifications_outlined,
+                              false,
+                              colors,
+                              openInbox,
+                            ),
+                          _buildSidebarItem(
+                            MainTab.calendar.label,
+                            MainTab.calendar.icon,
+                            currentTab == MainTab.calendar,
+                            colors,
+                            () => navigateToTab(MainTab.calendar),
+                          ),
+                          _buildSidebarItem(
+                            MainTab.reports.label,
+                            MainTab.reports.icon,
+                            currentTab == MainTab.reports,
+                            colors,
+                            () => navigateToTab(MainTab.reports),
+                          ),
+                          if (authUser != null)
+                            _buildSidebarItem(
+                              'Friends & chat',
+                              Icons.people_outline,
+                              false,
+                              colors,
+                              openFriends,
+                              badgeCount: friendUnreadCount,
+                            ),
+                          _buildSidebarItem(
+                            MainTab.settings.label,
+                            MainTab.settings.icon,
+                            currentTab == MainTab.settings,
+                            colors,
+                            () => navigateToTab(MainTab.settings),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _buildSidebarItem(
-                    MainTab.dashboard.label,
-                    MainTab.dashboard.selectedIcon,
-                    currentTab == MainTab.dashboard,
-                    colors,
-                    () => navigateToTab(MainTab.dashboard),
-                  ),
-                  _buildSidebarItem(
-                    MainTab.timer.label,
-                    MainTab.timer.icon,
-                    currentTab == MainTab.timer,
-                    colors,
-                    () => navigateToTab(MainTab.timer),
-                  ),
-                  if (authUser != null)
-                    _buildSidebarItem(
-                      'Notifications',
-                      Icons.notifications_outlined,
-                      false,
-                      colors,
-                      openInbox,
-                    ),
-                  _buildSidebarItem(
-                    MainTab.calendar.label,
-                    MainTab.calendar.icon,
-                    currentTab == MainTab.calendar,
-                    colors,
-                    () => navigateToTab(MainTab.calendar),
-                  ),
-                  _buildSidebarItem(
-                    MainTab.reports.label,
-                    MainTab.reports.icon,
-                    currentTab == MainTab.reports,
-                    colors,
-                    () => navigateToTab(MainTab.reports),
-                  ),
-                  if (authUser != null)
-                    _buildSidebarItem(
-                      'Friends & chat',
-                      Icons.people_outline,
-                      false,
-                      colors,
-                      openFriends,
-                      badgeCount: friendUnreadCount,
-                    ),
-                  _buildSidebarItem(
-                    MainTab.settings.label,
-                    MainTab.settings.icon,
-                    currentTab == MainTab.settings,
-                    colors,
-                    () => navigateToTab(MainTab.settings),
                   ),
                 ],
               ),

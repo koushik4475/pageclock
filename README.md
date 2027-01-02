@@ -15,8 +15,8 @@ PageClock is an offline-first reading focus tracker built with Flutter, Riverpod
 ## 📲 Download Latest Android APK
 
 - **Latest Release (always up to date):** [**github.com/koushik4475/pageclock/releases/latest**](https://github.com/koushik4475/pageclock/releases/latest)
-- **Direct APK Download (`v1.0.2+535`):** [**PageClock-v1.0.2+535.apk**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B535/PageClock-v1.0.2+535.apk)
-- **SHA-256 Checksum (`v1.0.2+535`):** [**PageClock-v1.0.2+535.apk.sha256**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B535/PageClock-v1.0.2+535.apk.sha256)
+- **Direct APK Download (`v1.0.2+536`):** [**PageClock-v1.0.2+536.apk**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B536/PageClock-v1.0.2+536.apk)
+- **SHA-256 Checksum (`v1.0.2+536`):** [**PageClock-v1.0.2+536.apk.sha256**](https://github.com/koushik4475/pageclock/releases/download/v1.0.2%2B536/PageClock-v1.0.2+536.apk.sha256)
 
 > Already have PageClock installed on Android? Open **Settings → Check for updates** inside the app to download, verify SHA-256, and update in place.
 
