@@ -117,9 +117,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
   void _syncFullscreenState() {
     if (!mounted) return;
     final settings = ref.read(settingsProvider);
-    final targetMinutes = _customPomodoroFocusTargetMs != null
+    final int? targetMinutes = _customPomodoroFocusTargetMs != null
         ? (_customPomodoroFocusTargetMs! ~/ 60000).clamp(1, 180)
-        : settings.pomodoroFocusMinutes;
+        : (_selectedMode == 1 ? settings.pomodoroFocusMinutes : null);
     final description = _taskController.text.trim();
     final projectName = ref.read(focusSelectedProjectProvider);
     _fullscreenStateNotifier.value = FullscreenPomodoroState(
@@ -933,6 +933,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
             NotificationService.instance.schedulePomodoroDeadline(
               deadlineUtcMs: nowUtcMs + remainingMs,
               isBreak: false,
+              notificationsEnabled: settings.notificationsEnabled,
+              pomodoroNotificationsEnabled: settings.pomodoroNotificationsEnabled,
             ),
           );
         } else if (!settings.pomodoroAllowOvertime) {
@@ -961,10 +963,13 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
       final remainingMs = targetMs - state.elapsedMs;
       if (remainingMs > 0) {
         final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final currentSettings = ref.read(settingsProvider);
         unawaited(
           NotificationService.instance.schedulePomodoroDeadline(
             deadlineUtcMs: nowUtcMs + remainingMs,
             isBreak: false,
+            notificationsEnabled: currentSettings.notificationsEnabled,
+            pomodoroNotificationsEnabled: currentSettings.pomodoroNotificationsEnabled,
           ),
         );
       }
@@ -1027,6 +1032,8 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
         NotificationService.instance.schedulePomodoroDeadline(
           deadlineUtcMs: nowUtcMs + effectivePomodoroTargetMs,
           isBreak: false,
+          notificationsEnabled: settings.notificationsEnabled,
+          pomodoroNotificationsEnabled: settings.pomodoroNotificationsEnabled,
         ),
       );
       if (mounted) setState(() {});
@@ -1355,11 +1362,14 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
     setState(() => _pomodoroBreakRunning = true);
     _syncFullscreenState();
     unawaited(_persistPomodoroBreakState());
+    final currentSettings = ref.read(settingsProvider);
     unawaited(
       NotificationService.instance.schedulePomodoroDeadline(
         deadlineUtcMs: _pomodoroBreakEndsAtUtcMs!,
         isBreak: true,
         breakLabel: _isLongBreak ? 'LONG BREAK' : 'SHORT BREAK',
+        notificationsEnabled: currentSettings.notificationsEnabled,
+        pomodoroNotificationsEnabled: currentSettings.pomodoroNotificationsEnabled,
       ),
     );
     _pomodoroBreakTicker = Timer.periodic(
@@ -1637,6 +1647,9 @@ class _TogglTimerScreenState extends ConsumerState<TogglTimerScreen> {
           previous.dailyReminderMinute != next.dailyReminderMinute;
       if (reminderChanged) {
         unawaited(NotificationService.scheduleDailyReminder(next));
+      }
+      if (!next.notificationsEnabled || !next.pomodoroNotificationsEnabled) {
+        unawaited(NotificationService.instance.cancelPomodoroDeadline());
       }
     });
     final appThemeId = ref.watch(appThemeIdProvider);

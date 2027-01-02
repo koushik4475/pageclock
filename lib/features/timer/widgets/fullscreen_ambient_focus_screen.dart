@@ -16,7 +16,7 @@ import 'clock_face.dart';
 class FullscreenPomodoroState {
   final bool isBreak;
   final String breakLabel;
-  final int targetMinutes;
+  final int? targetMinutes;
   final int breakRemainingMs;
   final int completedSessions;
   final int sessionsPerLongBreak;
@@ -35,6 +35,33 @@ class FullscreenPomodoroState {
     this.description,
     this.projectName,
   });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FullscreenPomodoroState &&
+          isBreak == other.isBreak &&
+          breakLabel == other.breakLabel &&
+          targetMinutes == other.targetMinutes &&
+          breakRemainingMs == other.breakRemainingMs &&
+          completedSessions == other.completedSessions &&
+          sessionsPerLongBreak == other.sessionsPerLongBreak &&
+          isFlowOvertime == other.isFlowOvertime &&
+          description == other.description &&
+          projectName == other.projectName;
+
+  @override
+  int get hashCode => Object.hash(
+        isBreak,
+        breakLabel,
+        targetMinutes,
+        breakRemainingMs,
+        completedSessions,
+        sessionsPerLongBreak,
+        isFlowOvertime,
+        description,
+        projectName,
+      );
 }
 
 /// Apple Mac Retro Flip Clock & Fullscreen Focus Countdown Screen (Fliqlo Screensaver Style)

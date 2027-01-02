@@ -16,32 +16,50 @@ class AmbientSoundService {
   AudioPlayer? _player;
   String? _currentTrack;
   double _volume = 0.5;
+  int _opGen = 0;
+  bool _disposed = false;
 
   String? get currentTrack => _currentTrack;
   double get volume => _volume;
 
   Future<void> start(String track) async {
+    if (_disposed) return;
     final asset = _trackAssets[track];
     if (asset == null) {
       await stop();
       return;
     }
 
-    _currentTrack = track;
+    final gen = ++_opGen;
     try {
       final player = _player ??= AudioPlayer();
       await player.stop();
+      if (_disposed || gen != _opGen) return;
       await player.setReleaseMode(ReleaseMode.loop);
+      if (_disposed || gen != _opGen) return;
       await player.setVolume(_volume.clamp(0.0, 1.0));
+      if (_disposed || gen != _opGen) return;
       await player.play(AssetSource(asset));
+      if (_disposed || gen != _opGen) {
+        try {
+          await player.stop();
+        } catch (_) {}
+        return;
+      }
+      _currentTrack = track;
     } catch (_) {
+      if (gen == _opGen) {
+        _currentTrack = null;
+      }
       // Safe no-op in widget tests or platforms without audio plugin support.
     }
   }
 
   Future<void> stop() async {
+    final gen = ++_opGen;
     _currentTrack = null;
     try {
+      if (_disposed || gen != _opGen) return;
       await _player?.stop();
     } catch (_) {
       // Safe no-op.
@@ -50,6 +68,7 @@ class AmbientSoundService {
 
   Future<void> setVolume(double volume) async {
     _volume = volume.clamp(0.0, 1.0);
+    if (_disposed) return;
     try {
       await _player?.setVolume(_volume);
     } catch (_) {
@@ -58,6 +77,8 @@ class AmbientSoundService {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
+    _opGen++;
     _currentTrack = null;
     final player = _player;
     _player = null;

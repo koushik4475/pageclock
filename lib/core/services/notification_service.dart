@@ -432,19 +432,30 @@ class NotificationService {
     if (_initialized) await _plugin.cancel(_reminderId);
   }
 
+  int _pomodoroScheduleGen = 0;
+
   Future<void> schedulePomodoroDeadline({
     required int deadlineUtcMs,
     required bool isBreak,
     String? breakLabel,
+    bool notificationsEnabled = true,
+    bool pomodoroNotificationsEnabled = true,
   }) async {
+    final gen = ++_pomodoroScheduleGen;
     if (!_android || !_initialized) return;
+    if (!notificationsEnabled || !pomodoroNotificationsEnabled) {
+      await cancelPomodoroDeadline();
+      return;
+    }
     try {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       if (android == null || await android.areNotificationsEnabled() == false) {
         return;
       }
+      if (gen != _pomodoroScheduleGen) return;
       await _ensureTimezone();
+      if (gen != _pomodoroScheduleGen) return;
       final scheduled = tz.TZDateTime.fromMillisecondsSinceEpoch(
         tz.local,
         deadlineUtcMs,
@@ -479,6 +490,7 @@ class NotificationService {
   }
 
   Future<void> cancelPomodoroDeadline() async {
+    _pomodoroScheduleGen++;
     if (!_android || !_initialized) return;
     try {
       await _plugin.cancel(_pomodoroDeadlineId);
